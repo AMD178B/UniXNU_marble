@@ -1,0 +1,67 @@
+name: Marble 22H384 toolchain and Mesa
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci/marble18-mesa]
+    paths: [.github/workflows/marble18.yml]
+permissions:
+  contents: read
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: FoXLinne/UniXNU_marble
+          ref: 609784c452af916ee8e3fb561ac563b2193f6dda
+          path: work/UniXNU-marble
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check XNU compiler features
+        id: probe
+        continue-on-error: true
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos clang --version
+          cat > probe.c <<'EOF'
+          #include <ptrauth.h>
+          void * __ptrauth(ptrauth_key_process_independent_data, 1, ptrauth_string_discriminator("probe"), "authenticates-null-values") probe;
+          #if !__has_builtin(__builtin_xnu_type_summary)
+          #error Missing XNU type summary
+          #endif
+          EOF
+          xcrun --sdk iphoneos clang -target arm64e-apple-ios18.0 -mkernel -fsyntax-only probe.c
+      - name: Build and verify Mesa
+        working-directory: work/UniXNU-marble
+        run: |
+          brew list --versions bison || brew install bison
+          brew list --versions ninja || brew install ninja
+          python -m pip install meson==1.12.1 Mako==1.4.3 MarkupSafe==3.0.4 packaging==26.3 PyYAML==6.0.3
+          python scripts/build_marble_mesa.py
+          python - <<'PY'
+          import hashlib, pathlib, shutil, subprocess, sys
+          sys.path.insert(0, 'scripts')
+          from build_marble_mesa import MESA_BLD, MESA_LIBS
+          dest = pathlib.Path('../../mesa')
+          assert len(set(MESA_LIBS)) == 11
+          dest.mkdir()
+          with (dest/'SHA256SUMS').open('w') as f:
+              for rel in MESA_LIBS:
+                  p=MESA_BLD/rel
+                  subprocess.run(['xcrun','lipo',str(p),'-verify_arch','arm64e'],check=True)
+                  (dest/rel).parent.mkdir(parents=True,exist_ok=True)
+                  shutil.copyfile(p,dest/rel)
+                  print(hashlib.sha256(p.read_bytes()).hexdigest(),rel,sep='  ',file=f)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mesa-85fda3b3-arm64e
+          path: mesa/
+          if-no-files-found: error
+          retention-days: 2
+      - name: Require compiler probe
+        if: steps.probe.outcome != 'success'
+        run: exit 1
