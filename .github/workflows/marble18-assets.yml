@@ -1,0 +1,100 @@
+name: Marble 22H384 N841OS and NativeMetal inputs
+on:
+  workflow_dispatch:
+    inputs:
+      ref_22g100_ipsw_url:
+        description: 'Optional public Apple CDN IPSW for 22G100 (otherwise MARBLE_22G100_URL)'
+        required: false
+        type: string
+      extract_only:
+        description: 'Extract N841OS without historical NativeMetal inputs'
+        type: boolean
+        default: true
+      ipsw_url:
+        description: 'Optional exact Apple CDN URL from pinned 22H384 profile. Never supply signed URLs.'
+        required: false
+        type: string
+permissions:
+  contents: read
+env:
+  DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+  DEV: work/UniXNU-marble
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  mac:
+    runs-on: macos-15-intel
+    timeout-minutes: 180
+    steps:
+      - name: Check artifact visibility and Xcode
+        env:
+          HAS_KEY: ${{ secrets.ARTIFACT_PASSPHRASE != '' }}
+          VISIBILITY: ${{ github.event.repository.visibility }}
+        run: |
+          set -euo pipefail
+          test "$VISIBILITY" = private || test "$HAS_KEY" = true || { echo 'Missing ARTIFACT_PASSPHRASE'; exit 1; }
+          if test "$HAS_KEY" = true; then
+            command -v brew
+            brew list --versions openssl@3 || brew install openssl@3
+            echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+          fi
+          test "$(uname -m)" = x86_64
+          xcodebuild -version | grep '^Xcode 16\.4$'
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: ci
+          sparse-checkout: .github/marble
+      - uses: actions/checkout@v4
+        with:
+          repository: FoXLinne/UniXNU_marble
+          ref: 609784c452af916ee8e3fb561ac563b2193f6dda
+          path: work/UniXNU-marble
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/checkout@v4
+        if: ${{ !inputs.extract_only }}
+        with:
+          repository: FoXLinne/NativeMetal
+          ref: 44621098d24abbe39cd4a54cf7e600dddc2c1a84
+          path: work/upstream/NativeMetal
+          persist-credentials: false
+      - name: Check asset seeds
+        if: ${{ !inputs.extract_only }}
+        env:
+          INPUT_URL: ${{ secrets.MARBLE_SEEDS_URL }}
+          INPUT_SHA: ${{ secrets.MARBLE_SEEDS_SHA256 }}
+        run: python ci/.github/marble/build.py seeds
+      - name: Resolve Apple image tools
+        run: |
+          set -euo pipefail
+          command -v aea
+          command -v ipsw || brew install blacktop/tap/ipsw
+      - name: Select N841AP Erase components and archive read-only system files
+        env:
+          REF_URL: ${{ inputs.ref_22g100_ipsw_url || secrets.MARBLE_22G100_URL }}
+          INPUT_URL: ${{ secrets.MARBLE_NATIVE_URL }}
+          INPUT_SHA: ${{ secrets.MARBLE_NATIVE_SHA256 }}
+          EXTRACT_ONLY: ${{ inputs.extract_only }}
+          IPSW_URL: ${{ inputs.ipsw_url }}
+        run: python ci/.github/marble/build.py assets
+      - name: Stage only approved files for upload
+        env:
+          VISIBILITY: ${{ github.event.repository.visibility }}
+          ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
+        run: python ci/.github/marble/build.py publish
+      - uses: actions/upload-artifact@v4
+        with:
+          name: marble-22H384-assets-${{ github.run_id }}-${{ github.run_attempt }}
+          path: upload/
+          if-no-files-found: error
+          retention-days: 2
+      - name: Detach any remaining job image and report free space
+        if: always()
+        run: |
+          set -euo pipefail
+          trap 'df -h' EXIT
+          if test -f "$RUNNER_TEMP/marble-attach.plist"; then
+            python ci/.github/marble/build.py cleanup
+          fi
