@@ -28,12 +28,14 @@ jobs:
           xcrun --sdk iphoneos clang --version
           cat > probe.c <<'EOF'
           #include <ptrauth.h>
-          void * __ptrauth(ptrauth_key_process_independent_data, 1, ptrauth_string_discriminator("probe"), "authenticates-null-values") probe;
+          struct xnu_probe { void * __ptrauth(ptrauth_key_process_independent_data, 1, ptrauth_string_discriminator("probe"), "authenticates-null-values") field; };
+          void *read_field(struct xnu_probe *p) { return p->field; }
           #if !__has_builtin(__builtin_xnu_type_summary)
           #error Missing XNU type summary
           #endif
           EOF
-          xcrun --sdk iphoneos clang -target arm64e-apple-ios18.0 -mkernel -fsyntax-only probe.c
+          xcrun --sdk iphoneos clang -target arm64e-apple-ios18.0 -mkernel -c probe.c -o probe.o
+          xcrun lipo probe.o -verify_arch arm64e
       - name: Build and verify Mesa
         working-directory: work/UniXNU-marble
         run: |
@@ -64,6 +66,12 @@ jobs:
                   (dest/rel).parent.mkdir(parents=True,exist_ok=True)
                   shutil.copyfile(p,dest/rel)
                   print(hashlib.sha256(p.read_bytes()).hexdigest(),rel,sep='  ',file=f)
+              for pat in ('*.h','*.hpp','*.inc'):
+                  for p in sorted((MESA_BLD/'src').rglob(pat)):
+                      rel=p.relative_to(MESA_BLD)
+                      (dest/rel).parent.mkdir(parents=True,exist_ok=True)
+                      shutil.copyfile(p,dest/rel)
+                      print(hashlib.sha256(p.read_bytes()).hexdigest(),rel,sep='  ',file=f)
           PY
       - uses: actions/upload-artifact@v4
         with:
