@@ -41,14 +41,15 @@ jobs:
         run: |
           brew list --versions bison || brew install bison
           brew list --versions ninja || brew install ninja
-          for tool in glslang flex; do
-            brew list --versions "$tool" || brew install "$tool"
-          done
-          export PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$(brew --prefix glslang)/bin:$PATH"
-          if ! command -v glslangValidator >/dev/null; then
-            ln -s "$(command -v glslang)" "$RUNNER_TEMP/glslangValidator"
-            export PATH="$RUNNER_TEMP:$PATH"
-          fi
+          brew list --versions flex || brew install flex
+          export PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH"
+          git clone --depth 1 -b 15.1.0 https://github.com/KhronosGroup/glslang.git "$RUNNER_TEMP/glslang-src"
+          test "$(git -C "$RUNNER_TEMP/glslang-src" rev-parse HEAD)" = 1062752a891c95b2bfeed9e356562d88f9df84ac
+          cmake -S "$RUNNER_TEMP/glslang-src" -B "$RUNNER_TEMP/glslang-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DENABLE_OPT=OFF -DGLSLANG_TESTS=OFF -DENABLE_HLSL=OFF
+          cmake --build "$RUNNER_TEMP/glslang-build" --target glslang-standalone -j4
+          ln -s "$RUNNER_TEMP/glslang-build/StandAlone/glslang" "$RUNNER_TEMP/glslangValidator"
+          export PATH="$RUNNER_TEMP:$PATH"
           glslangValidator --version
           python -m pip install meson==1.12.1 Mako==1.4.3 MarkupSafe==3.0.4 packaging==26.3 PyYAML==6.0.3
           python scripts/build_marble_mesa.py
