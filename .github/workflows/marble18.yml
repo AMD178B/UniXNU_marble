@@ -39,7 +39,15 @@ jobs:
         run: |
           brew list --versions bison || brew install bison
           brew list --versions ninja || brew install ninja
-          export PATH="$(brew --prefix bison)/bin:$PATH"
+          for tool in glslang flex; do
+            brew list --versions "$tool" || brew install "$tool"
+          done
+          export PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$(brew --prefix glslang)/bin:$PATH"
+          if ! command -v glslangValidator >/dev/null; then
+            ln -s "$(command -v glslang)" "$RUNNER_TEMP/glslangValidator"
+            export PATH="$RUNNER_TEMP:$PATH"
+          fi
+          glslangValidator --version
           python -m pip install meson==1.12.1 Mako==1.4.3 MarkupSafe==3.0.4 packaging==26.3 PyYAML==6.0.3
           python scripts/build_marble_mesa.py
           python - <<'PY'
