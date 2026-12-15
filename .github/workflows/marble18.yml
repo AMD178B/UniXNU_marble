@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   mac:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
@@ -39,6 +39,7 @@ jobs:
         run: |
           brew list --versions bison || brew install bison
           brew list --versions ninja || brew install ninja
+          export PATH="$(brew --prefix bison)/bin:$PATH"
           python -m pip install meson==1.12.1 Mako==1.4.3 MarkupSafe==3.0.4 packaging==26.3 PyYAML==6.0.3
           python scripts/build_marble_mesa.py
           python - <<'PY'
