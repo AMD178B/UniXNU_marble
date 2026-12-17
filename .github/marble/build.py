@@ -142,6 +142,25 @@ def prepare():
     for name in ('arm64e', 'native_metal_kernel', 'gpu', 'storage'):
         p = scripts / f'build_ios18_{name}.py'
         p.write_text(p.read_text().replace('/opt/homebrew/opt/llvm/bin/llvm-objcopy', opt+'llvm@17/bin/llvm-objcopy').replace('/opt/homebrew/opt/llvm/bin', opt+'llvm@17/bin'))
+    # Xcode 16.4 predates some warning groups. Keep -Werror and remove
+    # only unsupported suppressions from the pinned kernel builders.
+    for flag in ('-Wno-unnecessary-virtual-specifier', '-Wno-nrvo',
+                 '-Wno-pre-c11-compat', '-Wno-missing-designated-field-initializers',
+                 '-Wno-suggest-destructor-override', '-Wno-ms-bitfield-padding'):
+        check = sp.run(['xcrun','--sdk','iphoneos','clang++','-x','c++','-fsyntax-only',
+                        '-Werror=unknown-warning-option',flag,'-'], input=b'', capture_output=True)
+        if not check.returncode:
+            continue
+        require(b'unknown warning option' in check.stderr and flag.encode() in check.stderr, flag)
+        print('Unsupported Apple Clang warning group:', flag)
+        for p in (dev/'ios18/source/scripts/build-arm-driver.py',
+                  scripts/'build_ios18_arm64e.py', scripts/'build_ios18_storage.py'):
+            text = p.read_text()
+            if flag in text:
+                text = text.replace(f"'{flag}', ", '').replace(f", '{flag}'", '').replace(flag+' ', '')
+                require(flag not in text, 'Unexpected flag syntax')
+                compile(text, str(p), 'exec')
+                p.write_text(text)
     with open('toolchain.txt', 'a') as log:
         for cmd in (['xcodebuild', '-version'], ['xcrun','--sdk','iphoneos','--show-sdk-version'],
                     ['brew','list','--versions','llvm@17','bison'], ['git','-C',dev,'rev-parse','HEAD']):
