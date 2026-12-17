@@ -134,10 +134,10 @@ def prepare():
     opt = sp.check_output(['brew', '--prefix'], text=True).strip() + '/opt/'
     for name in ('arm64e', 'native_metal_kernel', 'gpu', 'storage'):
         p = scripts / f'build_ios18_{name}.py'
-        p.write_text(p.read_text().replace('/opt/homebrew/opt/', opt))
+        p.write_text(p.read_text().replace('/opt/homebrew/opt/llvm/bin/llvm-objcopy', opt+'llvm@17/bin/llvm-objcopy').replace('/opt/homebrew/opt/llvm/bin', opt+'llvm@17/bin'))
     with open('toolchain.txt', 'a') as log:
         for cmd in (['xcodebuild', '-version'], ['xcrun','--sdk','iphoneos','--show-sdk-version'],
-                    ['brew','list','--versions','llvm','bison'], ['git','-C',dev,'rev-parse','HEAD']):
+                    ['brew','list','--versions','llvm@17','bison'], ['git','-C',dev,'rev-parse','HEAD']):
             sp.run(cmd, stdout=log, check=True)
         print(sha(mapping) if mapping.exists() else "seed", file=log)
 

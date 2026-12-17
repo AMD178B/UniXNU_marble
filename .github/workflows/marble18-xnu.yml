@@ -75,12 +75,22 @@ jobs:
           EOF
           xcrun --sdk iphoneos clang -target arm64e-apple-ios18.0 -mkernel -c probe.c -o "$RUNNER_TEMP/probe.o"
           xcrun lipo "$RUNNER_TEMP/probe.o" -verify_arch arm64e
-          command -v cmake || brew install cmake
-          command -v ninja || brew install ninja
-          for tool in llvm bison; do
-            brew list --versions "$tool" || brew install "$tool"
-          done
+      - name: Prepare host build utilities
+        run: |
+          set -euo pipefail
+          command -v cmake || python -m pip install --only-binary=:all: cmake
+          command -v ninja || python -m pip install --only-binary=:all: ninja
+          brew list --versions bison || brew install bison
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+      - name: Install Intel LLVM 17 bottle for Mach-O objcopy
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          brew list --versions llvm@17 || brew install --force-bottle llvm@17
+          objcopy="$(brew --prefix llvm@17)/bin/llvm-objcopy"
+          "$objcopy" --version >> toolchain.txt
+          "$objcopy" --remove-section=__DATA,__mod_init_func "$RUNNER_TEMP/probe.o" "$RUNNER_TEMP/objcopy.o"
+          xcrun lipo "$RUNNER_TEMP/objcopy.o" -verify_arch arm64e
       - uses: actions/download-artifact@v4
         if: inputs.assets_run_id != ''
         with:
