@@ -2,6 +2,10 @@ name: Marble 22H384 XNU fileset
 on:
   workflow_dispatch:
     inputs:
+      ref_22g100_ipsw_url:
+        description: 'Optional public Apple CDN URL for 22G100 if the USB reference is not bundled'
+        required: false
+        type: string
       assets_run_id:
         description: 'Optional successful assets run ID from this repository'
         required: false
@@ -16,7 +20,7 @@ env:
 jobs:
   mac:
     runs-on: macos-15-intel
-    timeout-minutes: 180
+    timeout-minutes: 300
     steps:
       - name: Check artifact visibility and Xcode
         env:
@@ -90,8 +94,12 @@ jobs:
           VISIBILITY: ${{ github.event.repository.visibility }}
           RUN: ${{ inputs.assets_run_id }}
         run: python ci/.github/marble/build.py import-assets
-      - name: Check patch set, firmware, original mapping and optional Mesa
+      - name: Verify inputs and resolve pinned USB donor before compilation
         env:
+          REF_URL: ${{ inputs.ref_22g100_ipsw_url || secrets.MARBLE_22G100_URL }}
+          INPUT_KEY: ${{ secrets.MARBLE_KERNEL_KEY }}
+          INPUT_ENC_SHA: ${{ secrets.MARBLE_KERNEL_ENC_SHA256 }}
+          RELEASE_TOKEN: ${{ github.token }}
           INPUT_URL: ${{ secrets.MARBLE_KERNEL_URL }}
           INPUT_SHA: ${{ secrets.MARBLE_KERNEL_SHA256 }}
         run: python ci/.github/marble/build.py prepare
@@ -101,12 +109,12 @@ jobs:
         with:
           path: outputs/UniXNU_marble/ios18-port/power-v62-ios18/build/tree/build/xnu/ios-release-obj
           key: xnu-16.4-${{ runner.arch }}-${{ hashFiles('work/UniXNU-marble/patches/**', 'work/UniXNU-marble/profiles/**', 'work/UniXNU-marble/scripts/*.py', 'ci/.github/marble/build.py', 'toolchain.txt') }}
-      - name: Bootstrap, compile RELEASE, prelink USB and validate MH_FILESET
+      - name: Seed if needed, match symbols, rebuild RELEASE with USB and verify MH_FILESET
         run: python ci/.github/marble/build.py kernel
       - name: Show failed build tail
         if: failure()
         run: |
-          for log in outputs/UniXNU_marble/ios18-port/native-metal/kernel/*.log; do
+          for log in outputs/UniXNU_marble/ios18-port/native-metal/{seed,kernel}/*.log; do
             if test -f "$log"; then tail -n 12 "$log"; fi
           done
       - name: Stage only approved files for upload

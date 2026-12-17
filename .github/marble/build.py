@@ -54,10 +54,27 @@ def bundle():
     require(re.fullmatch(r'https://[^\s"]+', url) and re.fullmatch('[a-f0-9]{64}', digest),
             'Set private input HTTPS URL and SHA256 secrets')
     p = Path(os.environ['RUNNER_TEMP']) / 'inputs.zip'
-    with p.open('xb') as dst:
+    key = os.environ.pop('INPUT_KEY', '')
+    token = os.environ.pop('RELEASE_TOKEN', '')
+    encrypted_sha = os.environ.pop('INPUT_ENC_SHA', '')
+    config = f'url = "{url}"\n'
+    target = p
+    if key or encrypted_sha:
+        require(key and token and re.fullmatch('[a-f0-9]{64}', encrypted_sha)
+                and re.fullmatch(r'https://api\.github\.com/repos/AMD178B/UniXNU_marble/releases/assets/[0-9]+', url),
+                'Invalid draft release inputs')
+        target = p.with_suffix('.zip.enc')
+        config += f'header = "Authorization: Bearer {token}"\nheader = "Accept: application/octet-stream"\n'
+    with target.open('xb') as dst:
         result = sp.run(['curl', '-q', '--proto', '=https', '-fsL', '--max-time', '1200',
-                         '--config', '-'], input=f'url = "{url}"\n'.encode(), stdout=dst)
-    require(not result.returncode and sha(p) == digest, 'Input archive download or hash failure')
+                         '--config', '-'], input=config.encode(), stdout=dst)
+    require(not result.returncode, 'Input archive download failure')
+    if key:
+        require(sha(target) == encrypted_sha, 'Encrypted ZIP hash failure')
+        sp.run(['openssl', 'enc', '-d', '-aes-256-cbc', '-salt', '-pbkdf2', '-iter', '200000',
+                '-md', 'sha256', '-pass', 'env:INPUT_KEY', '-in', target, '-out', p],
+               env=dict(os.environ, INPUT_KEY=key), check=True)
+    require(sha(p) == digest, 'Input archive hash failure')
     z = zipfile.ZipFile(p)
     require(len(z.namelist()) == len(set(z.namelist())), 'Duplicate paths')
     return z
@@ -83,15 +100,13 @@ def prepare():
             p = Path('work/UniXNU/.cache/firmware/marble') / name
             unpack(z, name, p)
             require(sha(p) == digest, name)
-        if not donor.exists():
-            unpack(z, 'usb-22G100/kernelcache.decompressed', donor)
-        require(sha(donor) == usb['kernelcache_sha256'], 'USB reference')
-        if not mapping.exists():
+        ref = 'usb-22G100/kernelcache.decompressed'
+        if not donor.exists() and ref in z.namelist():
+            unpack(z, ref, donor)
+        if not mapping.exists() and mapping.name in z.namelist():
             unpack(z, mapping.name, mapping)
-        data = json.loads(mapping.read_text())
-        require(data['functions'] and usb['target_kernelcache_sha256'] in
-                (data['inputs']['kernelcache_sha256'], data.get('base_kernelcache_sha256')),
-                'Expected original 22H384 core map before USB merge')
+        if not mapping.exists() and 'kernel.native.macho' in z.namelist():
+            unpack(z, 'kernel.native.macho', metal/'seed/kernel.native.macho')
         # User-space only. Do not link Mesa archives into the kernel.
         mesa = Path('mesa-49556024481.zip')
         if mesa.name in z.namelist():
@@ -108,6 +123,14 @@ def prepare():
                     require(sha(MESA_BLD / name) == h, name)
                 for lib in MESA_LIBS:
                     run('xcrun', 'lipo', MESA_BLD / lib, '-verify_arch', 'arm64e')
+    ref_url = os.environ.pop('REF_URL', '')
+    if not donor.is_file():
+        require(ref_url, 'Need verified 22G100 donor in ZIP, assets, ref_22g100_ipsw_url or MARBLE_22G100_URL')
+        reference(ref_url, donor)
+    require(sha(donor) == usb['kernelcache_sha256'], 'USB reference')
+    sys.path.insert(0, str(dev/'ios18/sources/XnuPrelink'))
+    from kc_image import Image
+    require(usb['bundle'] in Image(donor.read_bytes()).entries, 'Missing AppleUSBXDCI')
     opt = sp.check_output(['brew', '--prefix'], text=True).strip() + '/opt/'
     for name in ('arm64e', 'native_metal_kernel', 'gpu', 'storage'):
         p = scripts / f'build_ios18_{name}.py'
@@ -116,7 +139,105 @@ def prepare():
         for cmd in (['xcodebuild', '-version'], ['xcrun','--sdk','iphoneos','--show-sdk-version'],
                     ['brew','list','--versions','llvm','bison'], ['git','-C',dev,'rev-parse','HEAD']):
             sp.run(cmd, stdout=log, check=True)
-        print(sha(mapping), file=log)
+        print(sha(mapping) if mapping.exists() else "seed", file=log)
+
+
+
+def once(text, old, new):
+    require(text.count(old) == 1, 'Pinned source changed: ' + old[:60])
+    return text.replace(old, new)
+
+
+def seed_sources(read):
+    """Generate separate seed-only sources; never edit the full-stage driver files."""
+    arm = read('scripts/build_ios18_arm64e.py')
+    main = read('scripts/build_ios18_native_metal_kernel.py')
+    battery = read('package/MarbleBattery.cpp')
+    resident = read('package/NativeResident.cpp')
+    runtime = read('package/MarbleRuntime18.cpp')
+    # Keep the non-USB reboot routine from RuntimeUsb, excluding both transports.
+    transport = read('package/RuntimeUsb.cpp')
+    start = transport.index('#ifndef MARBLE_IOS18')
+    ns = transport.index('namespace {', transport.index('extern "C" bool native_marble_usb_configured(void);'))
+    end = transport.index('extern "C" void native_runtime_usb_start(void){', ns)
+    reboot = transport[transport.index('extern "C" void native_marble_reboot_bootloader(void){', end):]
+    transport = transport[:start] + once(transport[ns:end], 'native_runtime_usb_stop();', '') + reboot.split('#endif')[0]
+    resident = once(once(resident, '  native_marble_usb_quiesce();', ''),
+                    '  native_runtime_usb_stop();', '')
+    battery = once(battery, 'native_runtime_usb_configured() || ', '')
+    battery, count = re.subn(r'(?m)^[ \t]*if[^\n;]*native_marble_usb_vbus\([^;\n]*\);[ \t]*$', '', battery)
+    require(count == 3, 'Unexpected VBUS call sites')
+    runtime = once(runtime, '    native_runtime_usb_start();', '')
+    require(runtime.count('native_runtime_usb_report(status, sizeof(status));') == 2, 'USB report sites')
+    runtime = runtime.replace('native_runtime_usb_report(status, sizeof(status));', 'status[0] = 0;')
+    arm = once(arm, '    generate_usb(out)\n', '')
+    arm = once(arm, "'RuntimeUsb.cpp', 'MarbleUsb.cpp',", "'RuntimeUsb.cpp',")
+    arm = once(arm, "    usb_functions, usb_data, usb_aliases = usb_bindings(out / 'MarbleUsb.o')\n"
+               "    bindings.update(usb_functions)\n", '')
+    arm = once(arm, '    native_aliases.update(usb_aliases)\n', '')
+    arm = arm[:arm.index('    for name, address in usb_data.items():')] + arm[arm.index('    for name, source in (('):]
+    arm = once(arm, "DEVICE / 'package/NativeResident.cpp'", "DEVICE / 'seed-src/NativeResident.cpp'")
+    arm = once(arm, '            filename = source.name\n',
+               "            filename = source.name\n"
+               "            if filename in ('MarbleBattery.cpp', 'MarbleRuntime18.cpp', 'RuntimeUsb.cpp'):\n"
+               "                source = DEVICE / 'seed-src' / filename\n")
+    main = once(main, 'from build_ios18_arm64e import', 'from marble_seed_arm import')
+    main = once(main, "        DEVICE / 'package/MarbleUsb.cpp',\n", '')
+    main = main[:main.index("    subprocess.run([sys.executable, DEVICE / 'scripts/build_ios18_arm64e.py'")] + (
+        "\n\nif __name__ == '__main__':\n    main()\n")
+    def isolate(s):
+        return s.replace('ios-release-', 'ios-seed-').replace('build/marble-boot', 'build/marble-seed-boot')
+    return {'scripts/marble_seed_arm.py': isolate(arm),
+            'scripts/marble_seed_main.py': isolate(main),
+            'seed-src/MarbleBattery.cpp': battery, 'seed-src/NativeResident.cpp': resident,
+            'seed-src/MarbleRuntime18.cpp': runtime, 'seed-src/RuntimeUsb.cpp': transport}
+
+
+def validate_mapping(data):
+    from fileset_match import MATCHER_VERSION, matcher_signature
+    inputs = data['inputs']
+    require(inputs['entry'] == 'com.apple.kernel'
+            and inputs['kernelcache_sha256'] == usb['target_kernelcache_sha256']
+            and re.fullmatch('[a-f0-9]{64}', inputs['native_sha256'])
+            and data['matcher_version'] == MATCHER_VERSION
+            and data['matcher_signature'] == matcher_signature()
+            and data['functions'] and data['stats']['functions_matched'] == len(data['functions']),
+            'Need an original 22H384 map from the pinned matcher, not the USB composite')
+
+
+def bootstrap(cache, mapping, out):
+    sys.path.insert(0, str(dev/'ios18/sources/XnuPrelink'))
+    if mapping.exists():
+        validate_mapping(json.loads(mapping.read_text()))
+        print('Using verified original map', flush=True)
+        return
+    seed = metal/'seed'
+    native = next((p for p in (seed/'kernel.native.macho', out/'kernel.native.macho')
+                   if p.is_file()), None)
+    if native is None:
+        print('Stage 1: RELEASE seed without XDCI or USB prelink', flush=True)
+        for name, text in seed_sources(lambda n: (dev/n).read_text()).items():
+            path = dev/name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open('x') as f:
+                f.write(text)
+        run(sys.executable, scripts/'marble_seed_main.py', '--output', seed)
+        native = seed/'kernel.native.macho'
+        members = sp.check_output(['xcrun','ar','-t',base/'tree/build/marble-seed-boot/libMarbleBoot.a'])
+        require(b'MarbleUsb.' not in members, 'Unexpected seed driver')
+    from fileset_match import match_images
+    raw = cache/'kernelcache.decompressed'
+    require(sha(raw) == usb['target_kernelcache_sha256'], 'Unexpected original kernelcache')
+    with native.open('rb') as f:
+        magic, cpu, subtype, kind = struct.unpack('<4I', f.read(16))
+    require((magic,cpu,subtype & 0xffffff,kind) == (0xfeedfacf,0x100000c,2,2), 'Expected arm64e MH_EXECUTE')
+    print('Stage 2: match original kernel to native symbols', flush=True)
+    data = match_images(raw.read_bytes(), native.read_bytes())
+    validate_mapping(data)
+    require(data['inputs']['native_sha256'] == sha(native), 'Native digest mismatch')
+    mapping.parent.mkdir(parents=True, exist_ok=True)
+    with mapping.open('x') as f:
+        json.dump(data, f)
 
 
 def kernel():
@@ -138,16 +259,27 @@ def kernel():
     for name, digest in profile['ipsw']['sha256'].items():
         require(sha(cache / name) == digest, name)
     require(sha(cache / 'kernelcache.decompressed') == usb['target_kernelcache_sha256'], '22H384')
+    mapping = root / 'ios18_arm64e/kernel.fileset.map.json'
+    mapping.parent.mkdir(parents=True, exist_ok=True)
     (root / 'ios18_arm64e/ipsw').symlink_to(base / 'ipsw', target_is_directory=True)
-    # Bootstrap and DEVELOPMENT records are rebuilt outside the RELEASE-only cache.
+    bootstrap(cache, mapping, out)
+    delivery.mkdir()
+    shutil.copyfile(mapping, delivery/mapping.name)
+    require(sha(Path(usb['source'])) == usb['kernelcache_sha256'], '22G100 changed')
+    print('Full RELEASE with original board sources, then USB prelink', flush=True)
     run(sys.executable, scripts / 'build_ios18_native_metal_kernel.py', '--output', out)
-    validate_prelink(out)
+    report = validate_prelink(out)
+    final_map = json.loads((out/'kernel.usb-base.map.json').read_text())
+    validate_mapping(final_map)
+    require(final_map['inputs']['native_sha256'] == report['inputs']['native_sha256'], 'Final map identity')
+    members = sp.check_output(['xcrun','ar','-t',base/'tree/build/marble-boot/libMarbleBoot.a'])
+    require(b'MarbleUsb.late.o' in members, 'Full driver missing')
     with (out / 'kernel.fileset.macho').open('rb') as f:
         magic,cpu,sub,kind = struct.unpack('<4I', f.read(16))
     require((magic,cpu,sub & 0xffffff,kind) == (0xfeedfacf,0x100000c,2,12), 'arm64e MH_FILESET')
-    delivery.mkdir()
+    shutil.copyfile(out/'kernel.fileset.map.json', delivery/'kernel.usb-combined.map.json')
     for name in ('kernel.fileset.macho','kernel.native.macho','kernel.fileset.json',
-                 'kernel.layout.json','kernel-manifest.json','kernel.fileset.map.json'):
+                 'kernel.layout.json','kernel-manifest.json','kernel.usb-base.map.json'):
         shutil.copyfile(out / name, delivery / name)
     shutil.copyfile('toolchain.txt', delivery / 'toolchain.txt')
     shutil.copyfile(base / 'xnu-patches.list', delivery / 'xnu-patches.list')
@@ -175,9 +307,10 @@ def public_ref(url):
                         r'[A-Za-z0-9_.,%/~-]+\.ipsw', url) and '..' not in url
 
 
-def reference(url):
+def reference(url, destination=None):
     import urllib.request as http
     from unixnu.ipsw import RangeFile, kernelcache
+    from unixnu.util import Error as ImageError
     from types import SimpleNamespace
 
     class PublicRedirect(http.HTTPRedirectHandler):
@@ -191,19 +324,24 @@ def reference(url):
     try:
         with RangeFile(url) as stream, zipfile.ZipFile(stream) as z:
             manifest = plistlib.loads(z.read('BuildManifest.plist'))
-            require(manifest['ProductBuildVersion'] == '22G100', 'Wrong USB donor build')
+            require((manifest['ProductVersion'], manifest['ProductBuildVersion']) == ('18.6.2','22G100'),
+                    'Wrong USB donor build')
             members = {i['Manifest']['KernelCache']['Info']['Path']
                        for i in manifest['BuildIdentities'] if 'KernelCache' in i['Manifest']}
-            dest = delivery/'usb-22G100'
-            dest.mkdir()
+            destination = destination or delivery/'usb-22G100/kernelcache.decompressed'
+            destination.parent.mkdir(parents=True, exist_ok=True)
             # The profile pins the decompressed slice, not a donor board.
             ctx = SimpleNamespace(board={'kernel': {'prelink': {}}})
             for index, member in enumerate(sorted(members)):
                 cache = Path(os.environ['RUNNER_TEMP'])/f'donor-{index}'
                 source = SimpleNamespace(cache=cache, read=lambda key: z.read(member))
-                candidate = kernelcache(ctx, source)
+                try:
+                    candidate = kernelcache(ctx, source)
+                except (ImageError, ValueError, IndexError, struct.error, sp.CalledProcessError):
+                    print(f'Skipping undecodable donor member {index}', flush=True)
+                    continue
                 if sha(candidate) == usb['kernelcache_sha256']:
-                    shutil.copyfile(candidate, dest/candidate.name)
+                    shutil.copyfile(candidate, destination)
                     return
             raise ValueError('No matching 22G100 USB kernelcache')
     finally:
@@ -232,7 +370,7 @@ def prerequisites(ctx, src):
                 and result['inputs']['kernelcache_sha256'] == sha(kc), 'Map identity')
         (delivery/'kernel.fileset.map.json').write_text(json.dumps(result))
     else:
-        print('::warning::Missing native kernel input. Supply the original map in the kernel ZIP.')
+        print('::warning::No native input; XNU can bootstrap the map.')
     url = os.environ.pop('REF_URL', '')
     if url:
         reference(url)
