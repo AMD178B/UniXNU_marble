@@ -86,7 +86,9 @@ jobs:
         timeout-minutes: 12
         run: |
           set -euo pipefail
-          brew list --versions llvm@17 || brew install --force-bottle llvm@17
+          brew list --versions zstd
+          export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+          brew list --versions llvm@17 || brew install --ignore-dependencies --force-bottle llvm@17
           objcopy="$(brew --prefix llvm@17)/bin/llvm-objcopy"
           "$objcopy" --version >> toolchain.txt
           "$objcopy" --remove-section=__DATA,__mod_init_func "$RUNNER_TEMP/probe.o" "$RUNNER_TEMP/objcopy.o"
