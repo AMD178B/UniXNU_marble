@@ -53,7 +53,8 @@ jobs:
       - name: Resolve tools and verify kernel inputs
         run: |
           set -euo pipefail
-          for tool in clang mig ctfconvert ld; do
+          xcrun --sdk iphoneos -f ctfconvert 2>/dev/null || echo "ctfconvert unavailable; upstream consumes .noctf"
+          for tool in clang mig ld; do
             path=$(xcrun --sdk iphoneos -f "$tool")
             [[ "$path" == "$DEVELOPER_DIR/"* ]] && test -x "$path" || exit 1
             echo "$tool=$path"
