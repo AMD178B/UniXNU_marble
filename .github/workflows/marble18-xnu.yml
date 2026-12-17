@@ -110,6 +110,7 @@ jobs:
       - name: Verify inputs and resolve pinned USB donor before compilation
         env:
           REF_URL: ${{ inputs.ref_22g100_ipsw_url || secrets.MARBLE_22G100_URL }}
+          INPUT_TEMP_URL: ${{ secrets.MARBLE_KERNEL_TEMP_URL }}
           INPUT_KEY: ${{ secrets.MARBLE_KERNEL_KEY }}
           INPUT_ENC_SHA: ${{ secrets.MARBLE_KERNEL_ENC_SHA256 }}
           RELEASE_TOKEN: ${{ github.token }}

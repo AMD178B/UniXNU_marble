@@ -57,6 +57,7 @@ def bundle():
     key = os.environ.pop('INPUT_KEY', '')
     token = os.environ.pop('RELEASE_TOKEN', '')
     encrypted_sha = os.environ.pop('INPUT_ENC_SHA', '')
+    temporary = os.environ.pop('INPUT_TEMP_URL', '')
     config = f'url = "{url}"\n'
     target = p
     if key or encrypted_sha:
@@ -68,6 +69,12 @@ def bundle():
     with target.open('xb') as dst:
         result = sp.run(['curl', '-q', '--proto', '=https', '-fsL', '--max-time', '1200',
                          '--config', '-'], input=config.encode(), stdout=dst)
+    if result.returncode and key and temporary:
+        require(re.fullmatch(r'https://release-assets\.githubusercontent\.com/[^\s"\\]+', temporary),
+                'Expected GitHub release download')
+        with target.open('wb') as dst:
+            result = sp.run(['curl','-q','--proto','=https','-fs','--max-time','300','--config','-'],
+                            input=f'url = "{temporary}"\n'.encode(), stdout=dst)
     require(not result.returncode, 'Input archive download failure')
     if key:
         require(sha(target) == encrypted_sha, 'Encrypted ZIP hash failure')
