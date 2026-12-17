@@ -281,29 +281,31 @@ def stage_zero():
 def diagnostics():
     dest = Path('failure-logs')
     dest.mkdir(exist_ok=True)
+    files = [base/'wifi-build.log', *base.glob('tree/build/marble-*/compile.log')]
     for folder in ('records', 'seed', 'kernel'):
-        for path in sorted((metal/folder).rglob('*.log')):
-            if not path.is_file() or path.is_symlink():
-                continue
-            rel = path.relative_to(metal)
-            target = dest/rel
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with path.open(errors='replace') as src, target.open('w') as dst:
-                for line in src:
-                    if re.search(r'(?i)authorization|passphrase|token=|secret=|https?://\S+\?', line):
-                        line = '[redacted]\n'
-                    dst.write(line)
-            print(f'::group::{rel}')
-            lines = target.read_text().splitlines()
-            unresolved = False
-            for i, line in enumerate(lines):
-                if 'Undefined symbols' in line:
-                    unresolved = True
-                if unresolved or i >= len(lines)-80 or re.search(r'error:|fatal:|undefined symbol|No such file|not found|failed', line, re.I):
-                    print('log | ' + line[:2000])
-                if 'symbol(s) not found' in line:
-                    unresolved = False
-            print('::endgroup::')
+        files.extend((metal/folder).rglob('*.log'))
+    for path in sorted(files):
+        if not path.is_file() or path.is_symlink():
+            continue
+        rel = path.relative_to(root)
+        target = dest/rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with path.open(errors='replace') as src, target.open('w') as dst:
+            for line in src:
+                if re.search(r'(?i)authorization|passphrase|token=|secret=|https?://\S+\?', line):
+                    line = '[redacted]\n'
+                dst.write(line)
+        print(f'::group::{rel}')
+        lines = target.read_text().splitlines()
+        unresolved = False
+        for i, line in enumerate(lines):
+            if 'Undefined symbols' in line:
+                unresolved = True
+            if unresolved or i >= len(lines)-80 or re.search(r'error:|fatal:|undefined symbol|No such file|not found|failed', line, re.I):
+                print('log | ' + line[:2000])
+            if 'symbol(s) not found' in line:
+                unresolved = False
+        print('::endgroup::')
 
 
 def kernel():
