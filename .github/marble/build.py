@@ -265,8 +265,25 @@ def stage_zero():
     run('bash', '-n', script)
     logs = metal/'records'
     logs.mkdir(parents=True, exist_ok=True)
-    with (logs/'development.log').open('w') as log:
-        sp.run(['bash', script], cwd=tree, env=env, stdout=log, stderr=sp.STDOUT, check=True)
+    # The pinned component rules emit .filelist, not .libfilelist. Use the
+    # normal per-component inputs for the records-only target and restore
+    # MakeInc.kernel before preparing either RELEASE tree.
+    mk = tree/'.cache/xnu-work/makedefs/MakeInc.kernel'
+    original = mk.read_bytes()
+    text = original.decode()
+    entry = '$(TARGET)/lib$(KERNEL_FILE_NAME).a: '
+    rule = next(line for line in text.splitlines() if line.startswith(entry))
+    require(rule.count('$(component).libfilelist') == 1, 'Unexpected XNU library inputs')
+    changed = once(text, rule, rule.replace('.libfilelist', '.filelist'))
+    changed = once(changed, '$(filter %.libfilelist,$+) < /dev/null > link.filelist',
+                   '$(filter %.filelist,$+) < /dev/null > link.filelist')
+    try:
+        mk.write_text(changed)
+        with (logs/'development.log').open('w') as log:
+            sp.run(['bash', script], cwd=tree, env=env, stdout=log, stderr=sp.STDOUT, check=True)
+    finally:
+        mk.write_bytes(original)
+    require(mk.read_bytes() == original, 'MakeInc.kernel restore failed')
     obj = tree/'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837'
     for name in ('bsd/DEVELOPMENT/kern_exec.o.json', 'osfmk/DEVELOPMENT/cpu.o.json',
                  'iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'):
@@ -301,7 +318,7 @@ def diagnostics():
         for i, line in enumerate(lines):
             if 'Undefined symbols' in line:
                 unresolved = True
-            if unresolved or i >= len(lines)-80 or re.search(r'error:|fatal:|undefined symbol|No such file|not found|failed', line, re.I):
+            if unresolved or i >= len(lines)-80 or re.search(r'error:|fatal:|undefined symbol|No such file|No rule to make|not found|failed', line, re.I):
                 print('log | ' + line[:2000])
             if 'symbol(s) not found' in line:
                 unresolved = False
