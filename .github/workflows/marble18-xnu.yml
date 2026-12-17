@@ -82,17 +82,26 @@ jobs:
           command -v ninja || python -m pip install --only-binary=:all: ninja
           brew list --versions bison || brew install bison
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
-      - name: Install Intel LLVM 17 bottle for Mach-O objcopy
+      - name: Verify LLVM 20 Mach-O constructor export and section removal
         timeout-minutes: 12
         run: |
           set -euo pipefail
-          brew list --versions zstd
-          export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
-          brew list --versions llvm@17 || brew install --ignore-dependencies --force-bottle llvm@17
-          objcopy="$(brew --prefix llvm@17)/bin/llvm-objcopy"
-          "$objcopy" --version >> toolchain.txt
-          "$objcopy" --remove-section=__DATA,__mod_init_func "$RUNNER_TEMP/probe.o" "$RUNNER_TEMP/objcopy.o"
-          xcrun lipo "$RUNNER_TEMP/objcopy.o" -verify_arch arm64e
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://conda.anaconda.org/conda-forge/osx-64/micromamba-2.10.0-0.tar.bz2 -o mm.tar.bz2
+          echo '17b20c4271d65c030a5c86788f5ca86eb575187209f626edabdb8c6a875c6838  mm.tar.bz2' | shasum -a 256 -c -
+          tar xjf mm.tar.bz2 bin/micromamba
+          export MAMBA_ROOT_PREFIX="$RUNNER_TEMP/mamba"
+          bin/micromamba create --no-rc -y -p "$RUNNER_TEMP/llvm" -c conda-forge 'llvm-tools=20.1.8'
+          objcopy="$RUNNER_TEMP/llvm/bin/llvm-objcopy"
+          "$objcopy" --version >> "$GITHUB_WORKSPACE/toolchain.txt"
+          echo 'extern int init(); int v = init();' > ctor.cpp
+          xcrun --sdk iphoneos clang++ -target arm64e-apple-ios18.0 -mkernel -c ctor.cpp -o ctor.o
+          "$objcopy" --remove-section=__DATA,__mod_init_func --globalize-symbol=__GLOBAL__sub_I_ctor.cpp ctor.o late.o
+          xcrun lipo late.o -verify_arch arm64e
+          xcrun nm -g late.o | grep -F '__GLOBAL__sub_I_ctor.cpp'
+          xcrun otool -l late.o > sections.txt
+          if grep -q 'sectname __mod_init_func' sections.txt; then exit 1; fi
+          echo "MARBLE_LLVM_BIN=$RUNNER_TEMP/llvm/bin" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         if: inputs.assets_run_id != ''
         with:

@@ -138,10 +138,10 @@ def prepare():
     sys.path.insert(0, str(dev/'ios18/sources/XnuPrelink'))
     from kc_image import Image
     require(usb['bundle'] in Image(donor.read_bytes()).entries, 'Missing AppleUSBXDCI')
-    opt = sp.check_output(['brew', '--prefix'], text=True).strip() + '/opt/'
+    tools = os.environ['MARBLE_LLVM_BIN']
     for name in ('arm64e', 'native_metal_kernel', 'gpu', 'storage'):
         p = scripts / f'build_ios18_{name}.py'
-        p.write_text(p.read_text().replace('/opt/homebrew/opt/llvm/bin/llvm-objcopy', opt+'llvm@17/bin/llvm-objcopy').replace('/opt/homebrew/opt/llvm/bin', opt+'llvm@17/bin'))
+        p.write_text(p.read_text().replace('/opt/homebrew/opt/llvm/bin', tools))
     # Xcode 16.4 predates some warning groups. Keep -Werror and remove
     # only unsupported suppressions from the pinned kernel builders.
     for flag in ('-Wno-unnecessary-virtual-specifier', '-Wno-nrvo',
@@ -163,7 +163,7 @@ def prepare():
                 p.write_text(text)
     with open('toolchain.txt', 'a') as log:
         for cmd in (['xcodebuild', '-version'], ['xcrun','--sdk','iphoneos','--show-sdk-version'],
-                    ['brew','list','--versions','llvm@17','bison'], ['git','-C',dev,'rev-parse','HEAD']):
+                    ['brew','list','--versions','bison'], ['git','-C',dev,'rev-parse','HEAD']):
             sp.run(cmd, stdout=log, check=True)
         print(sha(mapping) if mapping.exists() else "seed", file=log)
 
