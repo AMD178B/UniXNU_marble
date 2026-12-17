@@ -123,14 +123,29 @@ jobs:
         with:
           path: outputs/UniXNU_marble/ios18-port/power-v62-ios18/build/tree/build/xnu/ios-release-obj
           key: xnu-16.4-${{ runner.arch }}-${{ hashFiles('work/UniXNU-marble/patches/**', 'work/UniXNU-marble/profiles/**', 'work/UniXNU-marble/scripts/*.py', 'ci/.github/marble/build.py', 'toolchain.txt') }}
-      - name: Seed if needed, match symbols, rebuild RELEASE with USB and verify MH_FILESET
+      - name: Build records, seed RELEASE and link USB fileset
+        id: kernel
         run: python ci/.github/marble/build.py kernel
-      - name: Show failed build tail
-        if: failure()
+      - name: Report compiler errors and unresolved symbols
+        if: failure() && steps.kernel.outcome == 'failure'
+        run: python ci/.github/marble/build.py diagnostics
+      - name: Encrypt failure logs
+        if: failure() && steps.kernel.outcome == 'failure'
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
         run: |
-          for log in outputs/UniXNU_marble/ios18-port/native-metal/{seed,kernel}/*.log; do
-            if test -f "$log"; then tail -n 12 "$log"; fi
-          done
+          set -euo pipefail
+          test -n "$ARTIFACT_PASSPHRASE"
+          env -u ARTIFACT_PASSPHRASE tar -czf - failure-logs | openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 -md sha256 -pass env:ARTIFACT_PASSPHRASE -out failure.tar.gz.enc
+          shasum -a 256 failure.tar.gz.enc > failure.sha256
+      - uses: actions/upload-artifact@v4
+        if: failure() && steps.kernel.outcome == 'failure' && hashFiles('failure.sha256') != ''
+        with:
+          name: xnu-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            failure.tar.gz.enc
+            failure.sha256
+          retention-days: 2
       - name: Stage only approved files for upload
         env:
           VISIBILITY: ${{ github.event.repository.visibility }}

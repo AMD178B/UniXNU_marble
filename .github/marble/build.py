@@ -247,6 +247,65 @@ def bootstrap(cache, mapping, out):
         json.dump(data, f)
 
 
+def records_script(source):
+    # MakeInc.kernel builds libmach.*.a and emits link.filelist in library mode.
+    return once(source, 'MACHINE_CONFIGS=BCM2837 KERNEL_CONFIGS=DEVELOPMENT ' + '\\' + '\n  ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG="$XNU_ARCH_STRING"',
+                'MACHINE_CONFIGS=BCM2837 KERNEL_CONFIGS=DEVELOPMENT '
+                'BUILD_XNU_LIBRARY=1 BUILD_STATIC_LINK=1 BUILD_DSYM=0 ' + '\\' +
+                '\n  ARCH_STRING_FOR_CURRENT_MACHINE_CONFIG="$XNU_ARCH_STRING"')
+
+
+def stage_zero():
+    from build_ios18_arm64e import prepare as prepare_tree
+    print('Stage 0: DEVELOPMENT static library and compile records', flush=True)
+    tree, env = prepare_tree(base, dev/'ios18/source', base/'stack', profile)
+    source = tree/'scripts/build-xnu-4k-baseline.sh'
+    script = source.with_name('marble-records.sh')
+    script.write_text(records_script(source.read_text()))
+    run('bash', '-n', script)
+    logs = metal/'records'
+    logs.mkdir(parents=True, exist_ok=True)
+    with (logs/'development.log').open('w') as log:
+        sp.run(['bash', script], cwd=tree, env=env, stdout=log, stderr=sp.STDOUT, check=True)
+    obj = tree/'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837'
+    for name in ('bsd/DEVELOPMENT/kern_exec.o.json', 'osfmk/DEVELOPMENT/cpu.o.json',
+                 'iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'):
+        rec = json.loads((obj/name).read_text().strip().rstrip(','))
+        require(rec['arguments'] and rec['file'] and Path(rec['directory']).is_dir(), name)
+    require((obj/'link.filelist').read_text().strip(), 'Missing DEVELOPMENT object list')
+    archive = obj/'libmach.development.bcm2837.a'
+    require(sp.check_output(['xcrun','ar','-t',archive]).strip(), 'Empty DEVELOPMENT library')
+    print('Stage 0 complete: verified records, link.filelist and archive', flush=True)
+
+
+def diagnostics():
+    dest = Path('failure-logs')
+    dest.mkdir(exist_ok=True)
+    for folder in ('records', 'seed', 'kernel'):
+        for path in sorted((metal/folder).rglob('*.log')):
+            if not path.is_file() or path.is_symlink():
+                continue
+            rel = path.relative_to(metal)
+            target = dest/rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with path.open(errors='replace') as src, target.open('w') as dst:
+                for line in src:
+                    if re.search(r'(?i)authorization|passphrase|token=|secret=|https?://\S+\?', line):
+                        line = '[redacted]\n'
+                    dst.write(line)
+            print(f'::group::{rel}')
+            lines = target.read_text().splitlines()
+            unresolved = False
+            for i, line in enumerate(lines):
+                if 'Undefined symbols' in line:
+                    unresolved = True
+                if unresolved or i >= len(lines)-80 or re.search(r'error:|fatal:|undefined symbol|No such file|not found|failed', line, re.I):
+                    print('log | ' + line[:2000])
+                if 'symbol(s) not found' in line:
+                    unresolved = False
+            print('::endgroup::')
+
+
 def kernel():
     from build_ios18_arm64e import checkout, validate_prelink
     out = metal / 'kernel'
@@ -269,6 +328,7 @@ def kernel():
     mapping = root / 'ios18_arm64e/kernel.fileset.map.json'
     mapping.parent.mkdir(parents=True, exist_ok=True)
     (root / 'ios18_arm64e/ipsw').symlink_to(base / 'ipsw', target_is_directory=True)
+    stage_zero()
     bootstrap(cache, mapping, out)
     delivery.mkdir()
     shutil.copyfile(mapping, delivery/mapping.name)
@@ -541,7 +601,7 @@ def assets():
 
 if __name__ == '__main__':
     mode = sys.argv[1]
-    {'publish':publish, 'cleanup':cleanup, 'import-assets':import_assets,
+    {'diagnostics':diagnostics,'publish':publish, 'cleanup':cleanup, 'import-assets':import_assets,
      'prepare':prepare,'kernel':kernel,'seeds':seeds,'assets':assets}[mode]()
     if mode in ('kernel','assets'):
         summary = [f'Marble 22H384 {mode} | run {os.getenv("GITHUB_RUN_ID", "local")}']
