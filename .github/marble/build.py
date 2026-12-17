@@ -142,6 +142,10 @@ def prepare():
     for name in ('arm64e', 'native_metal_kernel', 'gpu', 'storage'):
         p = scripts / f'build_ios18_{name}.py'
         p.write_text(p.read_text().replace('/opt/homebrew/opt/llvm/bin', tools))
+    wifi = scripts/'build_marble_wifi.py'
+    lookup = "Path(subprocess.run(['brew', '--prefix', 'llvm'], check=True, capture_output=True, text=True).stdout.strip()) / 'bin'"
+    wifi.write_text(once(wifi.read_text(), lookup, "Path(os.environ['MARBLE_LLVM_BIN'])"))
+    require((Path(tools)/'llvm-nm').is_file(), 'Missing llvm-nm')
     # Xcode 16.4 predates some warning groups. Keep -Werror and remove
     # only unsupported suppressions from the pinned kernel builders.
     for flag in ('-Wno-unnecessary-virtual-specifier', '-Wno-nrvo',
@@ -344,6 +348,28 @@ def diagnostics():
         print('::endgroup::')
 
 
+def wifi_sources():
+    from marble_sources import stage_ios18
+    module = stage_ios18('Ath12kWifi', base/'wifi/Ath12kWifi')
+    lock = json.loads((module/'tools/source-lock.json').read_text())['freebsd']
+    dest = module/'deps/freebsd'
+    require(lock['url'] == 'https://github.com/freebsd/freebsd-src.git'
+            and lock['commit'] == '95719d8a895bf8170851e9844d9b4092b1d2b6fe', 'FreeBSD pin changed')
+    if not dest.exists():
+        run('git','init','-q',dest)
+        git = ['git','-C',dest]
+        run(*git,'remote','add','origin',lock['url'])
+        run(*git,'config','remote.origin.promisor','true')
+        run(*git,'config','remote.origin.partialclonefilter','blob:none')
+        run(*git,'fetch','--depth=1','--filter=blob:none','origin',lock['commit'])
+        run(*git,'sparse-checkout','set','--no-cone',*lock['paths'])
+        run(*git,'checkout','--detach','FETCH_HEAD')
+    require(sp.check_output(['git','-C',dest,'rev-parse','HEAD'],text=True).strip()
+            == lock['commit'], 'FreeBSD revision mismatch')
+    run('bash',module/'tools/fetch-sources.sh')
+    run('bash',module/'tools/fetch-sources.sh','--check')
+
+
 def kernel():
     from build_ios18_arm64e import checkout, validate_prelink
     out = metal / 'kernel'
@@ -366,6 +392,7 @@ def kernel():
     mapping = root / 'ios18_arm64e/kernel.fileset.map.json'
     mapping.parent.mkdir(parents=True, exist_ok=True)
     (root / 'ios18_arm64e/ipsw').symlink_to(base / 'ipsw', target_is_directory=True)
+    wifi_sources()
     stage_zero()
     bootstrap(cache, mapping, out)
     delivery.mkdir()
