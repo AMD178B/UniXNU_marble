@@ -321,6 +321,17 @@ def stage_zero():
 def diagnostics():
     dest = Path('failure-logs')
     dest.mkdir(exist_ok=True)
+    for folder in ('seed','kernel'):
+        for name in ('kernel.native.macho','kernel.layout.json','kernel.fileset.json',
+                     'kernel.usb-base.map.json','kernel.fileset.map.json','initial-pairing.json'):
+            path = metal/folder/name
+            if path.is_file() and not path.is_symlink():
+                (dest/folder).mkdir(exist_ok=True)
+                shutil.copyfile(path, dest/folder/name)
+                print(folder, name, sha(path))
+                if name in ('kernel.fileset.json','initial-pairing.json'):
+                    report = json.loads(path.read_text())
+                    print('Pairing:', report.get('collection_slide'), report.get('missing'))
     files = [base/'wifi-build.log', *base.glob('tree/build/marble-*/compile.log')]
     for folder in ('records', 'seed', 'kernel'):
         files.extend((metal/folder).rglob('*.log'))
@@ -399,7 +410,34 @@ def kernel():
     shutil.copyfile(mapping, delivery/mapping.name)
     require(sha(Path(usb['source'])) == usb['kernelcache_sha256'], '22G100 changed')
     print('Full RELEASE with original board sources, then USB prelink', flush=True)
-    run(sys.executable, scripts / 'build_ios18_native_metal_kernel.py', '--output', out)
+    try:
+        run(sys.executable, scripts / 'build_ios18_native_metal_kernel.py', '--output', out)
+    except sp.CalledProcessError:
+        path = out/'kernel.fileset.json'
+        reference = metal/'seed/kernel.native.macho'
+        if not path.is_file() or not reference.is_file():
+            raise
+        report = json.loads(path.read_text())
+        if not report.get('missing') or report.get('candidate_written'):
+            raise
+        print('Initial missing:', report['missing'], flush=True)
+        shutil.copyfile(path, out/'initial-pairing.json')
+        from fileset_match import match_images
+        original = cache/'kernelcache.decompressed'
+        native = out/'kernel.native.macho'
+        require(sha(reference) == json.loads(mapping.read_text())['inputs']['native_sha256'],
+                'Seed reference changed')
+        pairing = match_images(original.read_bytes(), native.read_bytes(),
+                               reference_data=reference.read_bytes())
+        validate_mapping(pairing)
+        require(pairing['reference_sha256'] == sha(reference) and
+                pairing['inputs']['native_sha256'] == sha(native), 'Reference input mismatch')
+        (out/'kernel.usb-base.map.json').write_text(json.dumps(pairing))
+        run(sys.executable, scripts/'build_ios18_arm64e.py','prelink','--output',out)
+        fileset = out/'kernel.fileset.macho'
+        (out/'kernel-manifest.json').write_text(json.dumps(dict(
+            kernel=str(fileset), kernel_sha256=sha(fileset), native_sha256=sha(native),
+            reference_sha256=sha(reference)), indent=2))
     report = validate_prelink(out)
     final_map = json.loads((out/'kernel.usb-base.map.json').read_text())
     validate_mapping(final_map)
