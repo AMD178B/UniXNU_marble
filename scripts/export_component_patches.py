@@ -32,7 +32,7 @@ def staged_files(local):
             continue
         if stage != b'0' or mode not in (b'100644', b'100755'):
             raise ValueError(path)
-        entries.append(mode + b' ' + oid + b'\t' + os.fsencode(path) + b'\0')
+        entries.append(mode + b' ' + oid + b'\t' + os.fsencode(path.as_posix()) + b'\0')
     if not entries:
         raise ValueError(local)
     return b''.join(entries)
