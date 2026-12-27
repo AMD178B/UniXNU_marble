@@ -27,7 +27,8 @@ export MARBLE_NATIVE_METAL="$MARBLE_WORKSPACE/work/upstream/NativeMetal"
 export MARBLE_XIGUA="$MARBLE_WORKSPACE/work/upstream/unixnu-xigua"
 export MARBLE_QCOM_BASEBAND="$MARBLE_WORKSPACE/work/upstream/QcomBaseband-marble"
 # Only if the corresponding checkout is missing
-git clone -b os27 https://github.com/FoXLinne/NativeMetal.git "$MARBLE_NATIVE_METAL"
+git clone -b os27 https://github.com/AMD178B/NativeMetal.git "$MARBLE_NATIVE_METAL"
+git -C "$MARBLE_NATIVE_METAL" remote add upstream https://github.com/FoXLinne/NativeMetal.git
 git -C "$MARBLE_NATIVE_METAL" switch --detach c3115441c989448d3baae773109016e10b47c716
 git clone https://github.com/breezeczz/unixnu-xigua.git "$MARBLE_XIGUA"
 git -C "$MARBLE_XIGUA" switch --detach cba129f3219ab6786309a7ac3ab7e198966a869e

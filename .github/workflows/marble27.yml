@@ -3,7 +3,13 @@ on:
   workflow_dispatch:
   push:
     branches: [port/os27-marble]
-    paths: [.github/workflows/marble27.yml]
+    paths:
+      - .github/workflows/marble27.yml
+      - scripts/*os27*
+      - scripts/tests/host_tools.py
+      - scripts/tests/os27_air_fixture.cpp
+      - scripts/build_marble_mesa.py
+      - scripts/marble_native_metal.py
 permissions:
   contents: read
 
@@ -29,7 +35,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: FoXLinne/NativeMetal
+          repository: AMD178B/NativeMetal
           ref: c3115441c989448d3baae773109016e10b47c716
           path: work/upstream/NativeMetal
           persist-credentials: false
