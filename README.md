@@ -15,6 +15,64 @@ git fetch --no-tags fuxi
 
 The board targets **iOS 27.3.1 (24C101)** with a separate **27.2 (24B119)** kernel ABI and XNU **12377.121.6**. Keep all three pins. Device builds still require the matching board SDK, iPhoneOS toolchain and local runtime inputs. This branch uses `origin` for the fork, `upstream/os27` for FoXLinne's board, and `fuxi/main` for Xiaomi 13 reference code.
 
+### Rebuild the RELEASE SDK
+
+The [XNU workflow](.github/workflows/marble27-xnu.yml) runs separately on the public fork's
+`port/os27-marble` branch. Use Xcode 27.2 (27B52) and Python 3.12. Start with a checkout at
+`$MARBLE_WORKSPACE/work/UniXNU-marble` and an empty output directory. In a Python 3.12
+virtual environment, run these commands from that checkout on macOS with Homebrew,
+Bison, Flex and CMake installed. Use the exact output layout so the command records
+can be relocated by `kernel_toolchain.py`.
+
+```bash
+set -euo pipefail
+export MARBLE_WORKSPACE="$(cd ../.. && pwd -P)"
+export MARBLE_OUTPUT="$MARBLE_WORKSPACE/outputs/UniXNU_marble"
+export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
+export PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH"
+export UNIXNU_XNU_ARCH=arm64e UNIXNU_IOS_VERSION=27.2
+export PYTHONDONTWRITEBYTECODE=1 PYTHONHASHSEED=0
+test "$(xcodebuild -version | awk '/Build version/ {print $3}')" = 27B52
+python -m pip install ninja==1.13.0
+mkdir -p "$MARBLE_OUTPUT"/{logs,tmp,reports}
+python scripts/check_os27_references.py --fetch --stage
+python scripts/check_os27_series.py "$MARBLE_WORKSPACE/references/xnu"
+python scripts/xnu27_sdk.py prepare
+python scripts/xnu27_sdk.py compile
+python scripts/xnu27_board.py
+```
+
+The board inherits the architecture, SoC and OS series, followed by seven device changes.
+`patches/xnu/series.11417` records the old list for comparison only. The SDK uses production
+RELEASE objects with LTO off and stops before the final link. It records the core archive,
+link arguments, and per-source commands. The compiled and deferred lists in `board.json` distinguish
+verified objects from commands that still need runtime inputs. Keep the RELEASE archive separate
+from the board's LTO `core.a`, the fileset reference, and the bootable image.
+
+[Run 52125770401, attempt 2](https://github.com/AMD178B/UniXNU_marble/actions/runs/52125770401/attempts/2)
+recorded 999 RELEASE commands and 46 board commands. It compiled 45 board objects.
+`MarbleExecutableDirectory27.c` requires a generated `MarblePosterProviders.inc` from the system
+volume and `runtime.gpuaddon`. The standalone workflow leaves that command pending.
+
+The packaging step requires the repository secret `ARTIFACT_PASSPHRASE`. It streams the archive
+through OpenSSL, reads the ciphertext back and checks each file before upload. To verify downloads
+on Windows or WSL2, get both ZIP hashes from GitHub's artifact metadata for the same run and attempt.
+Use SHA-256 hex without the prefix. The checker compares the ZIPs, ciphertext and readback manifest.
+It does not require a key or authenticate the HMAC locally.
+
+```bash
+python3 -B scripts/verify_xnu27_sdk.py "$SDK_ZIP" "$SDK_SHA256" "$REPORT_ZIP" "$REPORT_SHA256"
+```
+
+### 重建 RELEASE SDK
+
+上述命令在 macOS 上生成 XNU 12377 的 RELEASE 静态归档、链接参数和板级编译记录。
+WSL2 可复核补丁和下载结果。请下载同一次尝试的 SDK 与报告两个 ZIP，并从 GitHub 分别取得 SHA-256。
+在本地执行上面的校验命令即可检查密文和编译清单，无需向脚本传递仓库密钥。
+`board.json` 中的 `deferred` 表示已生成命令但仍缺编译所需的输入。
+`MarbleExecutableDirectory27.c` 需要 `build_device.poster_provider_table()` 根据真实系统卷和
+`runtime.gpuaddon` 生成的 `MarblePosterProviders.inc`。最终内核、外部库和系统镜像需单独验收。
+
 ### Build the public components
 
 Use Ubuntu 26.04 x86-64 under WSL2 with a workspace on D: outside the checkout. On a fresh machine, use the packages from the Linux job in [marble27.yml](.github/workflows/marble27.yml). Install them in the distro or supply them through a local prefix. The following layout matches CI. Existing clean Git checkouts can be pointed to with `MARBLE_NATIVE_METAL`, `MARBLE_XIGUA` and `MARBLE_QCOM_BASEBAND`.
@@ -79,7 +137,7 @@ The macOS job compiles 15 NativeMetal translation units against the **exported**
 | `series "$MARBLE_WORKSPACE/references/xnu"` | 在临时 Git 索引按组重放补丁。退出 1 时看 `reports/xnu-series.json`。诊断组只验证补丁次序，不能作正式构建依据。 |
 | `inventory`、`strict` | 查看 `reports/inputs.json`。前者只生成清单，后者缺必需项时退出 2。文件存在与内容哈希通过分别记为 `present` 和 `verified`。 |
 
-例如，执行 `bash scripts/os27.sh trees`。完整入口首先读取 `inputs/sdk/marble-boot/obj/MarbleCpu.command.json`，还依赖原始编译记录、链接参数、种子库、系统卷、运行资源和本机板级信息。请先核实这些输入的版本、出处和适用设备。旧版存储配置不能用于推断当前设备的分区。CI 仅检查公开组件，上传白名单内的报告、Mesa 库与头文件，不需要设备身份、固件或仓库密钥。
+例如，执行 `bash scripts/os27.sh trees`。完整入口首先读取 `inputs/sdk/marble-boot/obj/MarbleCpu.command.json`，还依赖原始编译记录、链接参数、种子库、系统卷、运行资源和本机板级信息。请先核实这些输入的版本、出处和适用设备。旧版存储配置不能用于推断当前设备的分区。普通组件 CI 仅检查公开组件，上传白名单内的报告、Mesa 库与头文件，不需要设备身份、固件或仓库密钥。
 
 ## 构建
 
