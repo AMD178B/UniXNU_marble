@@ -21,6 +21,19 @@ def xcrun(*args):
     return subprocess.check_output(['xcrun', '--sdk', 'iphoneos', *args], text=True).strip()
 
 
+def verify_mesa_source(src):
+    """Read-only validation. Never reconfigure or patch the caller's header checkout."""
+    if not src.is_absolute() or not (src / '.git').exists() or not (src / 'meson.build').is_file():
+        raise ValueError('Expected a local Mesa checkout with an absolute path')
+    git = ['git', '--no-optional-locks', '-C', src, '-c', 'core.filemode=false',
+           '-c', 'core.autocrlf=false', '-c', 'color.ui=false']
+    if (subprocess.check_output([*git, 'rev-parse', 'HEAD'], text=True).strip() != REV
+            or subprocess.check_output([*git, 'diff', '--no-ext-diff', '--no-textconv',
+                                        '--full-index', 'HEAD']) != PATCH.read_bytes()
+            or subprocess.check_output([*git, 'ls-files', '--others', '--exclude-standard'])):
+        raise ValueError('Expected only the board patch on the pinned Mesa sources')
+
+
 def main():
     os.environ['PATH'] = os.pathsep.join([str(Path(sys.executable).parent),
                                          '/opt/homebrew/opt/bison/bin', os.environ['PATH']])

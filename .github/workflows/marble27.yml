@@ -10,6 +10,8 @@ on:
       - scripts/tests/os27_air_fixture.cpp
       - scripts/build_marble_mesa.py
       - scripts/marble_native_metal.py
+      - scripts/import_marble_mesa.py
+      - scripts/test_marble_mesa_import.py
 permissions:
   contents: read
 
@@ -106,6 +108,12 @@ jobs:
         with:
           path: work/UniXNU-marble
           persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AMD178B/NativeMetal
+          ref: c3115441c989448d3baae773109016e10b47c716
+          path: work/upstream/NativeMetal
+          persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
@@ -174,5 +182,30 @@ jobs:
         with:
           name: mesa-85fda3b3-arm64e-ios27.2-${{ github.run_attempt }}
           path: mesa27/
+          if-no-files-found: error
+          retention-days: 5
+      - name: Compile NativeMetal against only the exported Mesa files
+        run: |
+          export MARBLE_MESA_SOURCE="$MARBLE_OUTPUT/inputs/mesa-source"
+          export MARBLE_OUTPUT="$RUNNER_TEMP/metal-check"
+          python - <<'PY'
+          import hashlib, os, subprocess, sys, zipfile
+          from pathlib import Path
+          export = Path(os.environ['GITHUB_WORKSPACE']) / 'mesa27'
+          dest = Path(os.environ['RUNNER_TEMP']) / 'mesa-import.zip'
+          with zipfile.ZipFile(dest, 'x') as z:
+              for path in sorted(export.rglob('*')):
+                  if path.is_file():
+                      z.write(path, path.relative_to(export))
+          with dest.open('rb') as f:
+              digest = hashlib.file_digest(f, 'sha256').hexdigest()
+          subprocess.run([sys.executable, 'scripts/import_marble_mesa.py', dest, digest, '--stage'], check=True)
+          PY
+          python -u scripts/check_os27_metal.py
+      - name: Save object checksums without temporary object files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: os27-metal-checks-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/metal-check/reports/metal-objects.json
           if-no-files-found: error
           retention-days: 5

@@ -20,6 +20,8 @@ NM_REPO = Path(os.environ.get('MARBLE_NATIVE_METAL', WORK / 'upstream/NativeMeta
 UNIXNU_SOURCE = DEVICE / 'shared/source'
 from target import INPUTS, IOS_TARGET, DEPLOYMENT_TARGET
 MESA_SRC = INPUTS / 'mesa-source'
+# The optional existing checkout is used for headers only. Keep the build tree separate.
+MESA_INCLUDE_SRC = Path(os.environ.get('MARBLE_MESA_SOURCE', MESA_SRC))
 MESA_BLD = INPUTS / 'mesa-build'
 LLVM_OBJCOPY = Path(os.environ.get('MARBLE_LLVM_BIN', '/opt/homebrew/opt/llvm/bin')) / 'llvm-objcopy'
 
@@ -132,13 +134,13 @@ def compile_cpp_objects(out_dir: Path, sdk: str) -> list[Path]:
         '-DNDEBUG',
         f'-I{NM_REPO / "schema/include"}',
         f'-I{air_dir / "include"}',
-        '-isystem', str(MESA_SRC / 'include'),
-        '-isystem', str(MESA_SRC / 'src'),
-        '-isystem', str(MESA_SRC / 'src/compiler'),
-        '-isystem', str(MESA_SRC / 'src/compiler/nir'),
-        '-isystem', str(MESA_SRC / 'src/freedreno'),
-        '-isystem', str(MESA_SRC / 'src/freedreno/common'),
-        '-isystem', str(MESA_SRC / 'src/freedreno/ir3'),
+        '-isystem', str(MESA_INCLUDE_SRC / 'include'),
+        '-isystem', str(MESA_INCLUDE_SRC / 'src'),
+        '-isystem', str(MESA_INCLUDE_SRC / 'src/compiler'),
+        '-isystem', str(MESA_INCLUDE_SRC / 'src/compiler/nir'),
+        '-isystem', str(MESA_INCLUDE_SRC / 'src/freedreno'),
+        '-isystem', str(MESA_INCLUDE_SRC / 'src/freedreno/common'),
+        '-isystem', str(MESA_INCLUDE_SRC / 'src/freedreno/ir3'),
         '-isystem', str(MESA_BLD / 'src'),
         '-isystem', str(MESA_BLD / 'src/compiler'),
         '-isystem', str(MESA_BLD / 'src/compiler/nir'),
@@ -220,8 +222,11 @@ def build_plugin(out_dir):
     sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    if not all((MESA_BLD / rel).is_file() for rel in MESA_LIBS) or not MESA_SRC.is_dir():
+    if not all((MESA_BLD / rel).is_file() for rel in MESA_LIBS) or not MESA_INCLUDE_SRC.is_dir():
         raise SystemExit('Run scripts/build_marble_mesa.py with the Mesa Python environment first')
+    if 'MARBLE_MESA_SOURCE' in os.environ:
+        from build_marble_mesa import verify_mesa_source
+        verify_mesa_source(MESA_INCLUDE_SRC)
     pac_ffi = build_rust_ffi(out_dir)
     objs = compile_cpp_objects(out_dir, sdk)
 

@@ -46,6 +46,7 @@ case "$job" in
   inventory|strict) python3 -B scripts/check_os27.py "$job" ;;
   sources)
     python3 -B scripts/test_os27.py
+    python3 -B scripts/test_marble_mesa_import.py
     python3 -B scripts/check_os27.py sources
     python3 -B "$NM/tools/verify_mesa_pin.py"
     CARGO_NET_OFFLINE=true python3 -B "$NM/tools/verify_schemas.py"

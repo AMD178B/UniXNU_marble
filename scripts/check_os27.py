@@ -11,9 +11,9 @@ import shutil
 import subprocess as sp
 import tomllib
 
-from build_marble_mesa import REV, PATCH
+from build_marble_mesa import REV, PATCH, verify_mesa_source
 from marble_gpu_sources import gpu_sources
-from marble_native_metal import MESA_LIBS, NM_REPO
+from marble_native_metal import MESA_INCLUDE_SRC, MESA_LIBS, NM_REPO
 from prepare_marble_voice import ROUTES
 from target import DEVICE, ROOT, INPUTS, WORKSPACE, SYSTEM, KERNEL, IOS_TARGET, digest, save, storage
 
@@ -169,8 +169,15 @@ def inspect_inputs():
         except (ValueError, TypeError, KeyError):
             results['runtime']['runtime/report.json'] = 'check-build-abi-or-digest'
     from verify_os27_mesa import HEADERS, ios_archive
-    for name in ['nm_air_precompile', 'mesa-source/meson.build']:
-        check('metal', name)
+    check('metal', 'nm_air_precompile')
+    name = 'mesa-source/meson.build'
+    check('metal', name, path=MESA_INCLUDE_SRC / 'meson.build')
+    if results['metal'][name] == 'present' and 'MARBLE_MESA_SOURCE' in os.environ:
+        try:
+            verify_mesa_source(MESA_INCLUDE_SRC)
+            results['metal'][name] = 'verified'
+        except (ValueError, OSError, sp.CalledProcessError):
+            results['metal'][name] = 'check-mesa-source'
     for lib in MESA_LIBS:
         name = 'mesa-build/' + lib
         check('metal', name)

@@ -48,6 +48,20 @@ bash scripts/os27.sh inventory
 
 Use `uefi verify --stage` on an existing build. The UEFI build reads tracked sources from HEAD. Keep the referenced subtrees clean. `MARBLE_MESA_MIRROR` can point to an existing Git mirror. `MARBLE_HOST_BUILD` may select a fresh build folder below `MARBLE_OUTPUT`. The Linux libraries contain x86-64 ELF objects. Only the separate macOS CI job produces the arm64e iOS Mesa archives. Both require Mesa `85fda3b3` and the current patch. A passing A725 fixture covers one cold compile and warm cache hit. Run `bash scripts/os27.sh air --reuse --regression` separately for the broader upstream AIR suite.
 
+### Verify a cloud Mesa build locally
+
+Download both ZIPs from the [verified public build](https://github.com/AMD178B/UniXNU_marble/actions/runs/52108403324) to D: or use your own successful run. Use the original Actions ZIP without unpacking or repacking. For any other run, replace both the file name and digest using the GitHub artifact metadata. Run after the Linux Mesa build above. No credentials or device files are needed by the importer.
+
+```bash
+artifact="$MARBLE_OUTPUT/actions/52108403324/mesa-85fda3b3-arm64e-ios27.2-1.zip"
+sha=244dab2125c577ecdf278c54dbcb5ba59989d778cce877ccfb5e8587f227b138
+export MARBLE_MESA_SOURCE="${MARBLE_HOST_BUILD:-$MARBLE_OUTPUT/build}/host-mesa-src"
+python3 -B scripts/import_marble_mesa.py "$artifact" "$sha" --stage
+bash scripts/os27.sh inventory
+```
+
+省略 `--stage` 仅校验。导入器比对 ZIP 摘要、条目、内部校验清单、Mesa 提交和补丁，逐个检查 arm64e 对象的 iOS 部署版本。它拒绝覆盖已有差异，重复导入相同内容可安全通过。`MARBLE_MESA_SOURCE` 只读复用 Linux 构建时已打过补丁的源码头文件。Linux 静态库继续留在主机构建目录。此操作仍需另行提供设备 SDK、系统卷及运行时资源。
+
 ### 本机输入与验收
 
 `scripts/os27.sh` 把工具、缓存、临时目录和编译产物放在指定输出树。引用源码和语音包位于工作区的 `references/`、`cache/`。WSL2 下两处根目录均须位于 D 盘。只读引用已有上游仓，不要把旧版输出目录设成新版本输入。以下命令仅供本机核验，无需连接手机。
