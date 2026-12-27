@@ -34,7 +34,10 @@ def board_sources():
             source = OUT/old.name
         elif group == 'audio':
             source = PKG/group/old.name
-        elif group != 'marble':
+        elif old.stem == 'MarbleExecutableDirectory27':
+            # Registered explicitly by build_device.kernel_build.
+            continue
+        elif group not in ('marble', 'package'):
             source = SRC/group/old.name
         if old.stem == 'MarbleCpuPowerProfile':
             source = PKG/'MarbleCpuSleep.c'

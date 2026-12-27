@@ -1,4 +1,6 @@
 # Shared Darwin 26 user ABI additions selected for 24B119.
+# Boot progress needs the conditional power-manager call site in bsd_init.
+arch:../../../patches/xnu/sheng-platform-power.patch
 arch:../../../patches/xnu-12377/zzz-boot-progress.patch
 arch:../../../patches/xnu-12377/darwin26-syscalls.patch
 arch:../../../patches/xnu-12377/darwin26-kpi.patch

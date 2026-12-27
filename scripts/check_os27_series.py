@@ -23,16 +23,15 @@ def inventory():
     def plan(settings):
         context = SimpleNamespace(board=settings, profile_roots=roots, device=DEVICE)
         return patches.plan(context, {})
-    # The SoC template also includes the device series, which repeats one arch patch.
-    # Check the common series in isolation, then the actual board selection.
-    baseline = dict(kernel=dict(patch_series=[r for r in soc['kernel']['patch_series']
-                                             if not r.startswith('device:')]))
-    shared = plan(baseline)
-    prior = DEVICE / 'shared/source/patches/xnu/sheng-platform-power.patch'
-    offset = next(i for i, p in enumerate(shared) if p.name == 'zzz-boot-progress.patch')
-    trial = shared[:offset] + [prior] + shared[offset:]
+    common = dict(kernel=dict(patch_series=[r for r in soc['kernel']['patch_series']
+                                           if not r.startswith('device:')]))
+    shared = plan(common)
     board = plan(full)
-    return dict(board=board, shared=shared, diagnostic=trial, combined=trial + [p for p in board if p not in trial])
+    if board[:len(shared)] != shared or len(board) <= len(shared):
+        raise ValueError('Board must extend the common XNU patch sequence')
+    if not all(p.is_relative_to(DEVICE) for p in board):
+        raise ValueError('Patch outside the source checkout')
+    return dict(shared=shared, board=board)
 
 
 def check(mirror):

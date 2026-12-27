@@ -82,7 +82,7 @@ def compile_source(record, override=None, extra=(), late_init=False, audio_slots
     recipe = json.loads(record.read_text())
     original = Path(recipe['source'])
     group = original.parent.name
-    source = (DEVICE/'package' if group == 'marble' else SHARED/group)/original.name
+    source = (DEVICE/'package' if group in ('marble', 'package') else SHARED/group)/original.name
     if original.stem == 'NativeAdrenoAccelerator':
         source = OUT/original.name
         text = (SHARED/'Adreno740'/original.name).read_text().replace(

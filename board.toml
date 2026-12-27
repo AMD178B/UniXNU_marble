@@ -14,7 +14,6 @@
 ["kernel"]
 "defconfig" = "marble_defconfig"
 "config_fragments" = ["arch:configs/common.config", "soc:configs/sm7475.config"]
-"patch_series" = ["device:patches/xnu/series"]
 "archives" = []
 
 ["device_tree"]

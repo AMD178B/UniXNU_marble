@@ -1,0 +1,114 @@
+name: Marble XNU 12377 RELEASE SDK
+on:
+  workflow_dispatch:
+  push:
+    branches: [port/os27-marble]
+    paths:
+      - .github/workflows/marble27-xnu.yml
+      - scripts/xnu27_*.py
+      - scripts/test_xnu27_*.py
+      - scripts/kernel_toolchain.py
+      - scripts/build_board.py
+      - board.toml
+      - profiles/os/kernel/**
+      - patches/xnu/**
+      - patches/xnu-12377/**
+      - patches/xnu-11417/**
+permissions:
+  contents: read
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTHONHASHSEED: '0'
+  MARBLE_WORKSPACE: ${{ github.workspace }}
+  MARBLE_OUTPUT: ${{ github.workspace }}/outputs/UniXNU_marble
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+  HOMEBREW_NO_AUTO_UPDATE: '1'
+  UNIXNU_XNU_ARCH: arm64e
+  UNIXNU_IOS_VERSION: '27.2'
+
+defaults:
+  run:
+    shell: bash
+    working-directory: work/UniXNU-marble
+
+jobs:
+  release:
+    if: github.repository == 'AMD178B/UniXNU_marble' && github.event.repository.visibility == 'public' && github.ref == 'refs/heads/port/os27-marble'
+    runs-on: xcode-27
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: work/UniXNU-marble
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Verify Xcode and source pins
+        run: |
+          set -euo pipefail
+          mkdir -p "$MARBLE_OUTPUT"/{logs,tmp,reports}
+          test "$(xcodebuild -version | awk '/Build version/ {print $3}')" = 27B52
+          for formula in bison flex; do
+            brew list --versions "$formula" || brew install "$formula"
+            echo "$(brew --prefix "$formula")/bin" >> "$GITHUB_PATH"
+          done
+          python -m pip install --disable-pip-version-check ninja==1.13.0
+          {
+            xcodebuild -version
+            xcrun --sdk iphoneos clang --version
+            xcrun --sdk iphoneos --show-sdk-version
+            for tool in clang ld libtool mig; do xcrun --find "$tool"; done
+            cmake --version
+            ninja --version
+            df -h .
+          } | tee "$MARBLE_OUTPUT/reports/toolchain.txt"
+          python -u scripts/check_os27_references.py --fetch --stage
+          python -u scripts/check_os27_series.py "$MARBLE_WORKSPACE/references/xnu"
+      - name: Stage RELEASE headers and build libfirehose_kernel
+        run: |
+          set -eo pipefail
+          python -u scripts/xnu27_sdk.py prepare 2>&1 | tee "$MARBLE_OUTPUT/logs/headers.log" | tail -n 20
+      - name: Compile XNU 12377 RELEASE and record production archive inputs
+        run: |
+          set -eo pipefail
+          python -u scripts/xnu27_sdk.py compile 2>&1 | tee "$MARBLE_OUTPUT/logs/compile.log" | awk 'NR % 500 == 1 || /error:|Error [0-9]|Traceback|RELEASE commands:/ {print substr($0,1,800); fflush()}'
+      - name: Derive board commands and verify arm64e objects
+        run: |
+          set -eo pipefail
+          python -u scripts/xnu27_board.py 2>&1 | tee "$MARBLE_OUTPUT/logs/board.log"
+      - name: Package verified build outputs
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          test -n "$ARTIFACT_PASSPHRASE"
+          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          python -u scripts/xnu27_pack.py
+      - name: Collect first failure and per-stage tails
+        if: always()
+        run: |
+          shopt -s nullglob
+          df -h .
+          for log in "$MARBLE_OUTPUT"/logs/*.log; do
+            echo "== $log"
+            grep -Ein -m 16 -C 3 'error:|fatal:|not found|No such file|No rule to make|Error [0-9]|\*\*\*|Traceback' "$log" | cut -c1-900 || :
+            tail -n 12 "$log" | cut -c1-900
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: xnu27-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            outputs/UniXNU_marble/reports
+            outputs/UniXNU_marble/logs
+          retention-days: 14
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: xnu27-sdk-${{ github.run_id }}-${{ github.run_attempt }}
+          path: outputs/UniXNU_marble/deliver
+          compression-level: 0
+          retention-days: 14
+          if-no-files-found: error
