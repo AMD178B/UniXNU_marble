@@ -1,0 +1,4 @@
+# GitHub standard hosted labels listed at https://docs.github.com/actions/reference/runners/github-hosted-runners
+# actionlint 1.7.12 predates both entries. Keep its other runner checks enabled.
+self-hosted-runner:
+  labels: [ubuntu-26.04, xcode-27]

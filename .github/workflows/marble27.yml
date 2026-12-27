@@ -1,0 +1,143 @@
+name: Marble os27 public component checks
+on:
+  workflow_dispatch:
+  push:
+    branches: [port/os27-marble]
+    paths: [.github/workflows/marble27.yml]
+permissions:
+  contents: read
+
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTHONHASHSEED: '0'
+  MARBLE_WORKSPACE: ${{ github.workspace }}
+  MARBLE_OUTPUT: ${{ github.workspace }}/outputs/UniXNU_marble
+defaults:
+  run:
+    shell: bash
+    working-directory: work/UniXNU-marble
+
+jobs:
+  linux:
+    if: github.event.repository.visibility == 'public'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: work/UniXNU-marble
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: FoXLinne/NativeMetal
+          ref: c3115441c989448d3baae773109016e10b47c716
+          path: work/upstream/NativeMetal
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: UniXNU/QcomBaseband
+          ref: dd0199cf3300764ed52b23f4a47761f91fab21a2
+          path: work/upstream/QcomBaseband-marble
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: breezeczz/unixnu-xigua
+          ref: cba129f3219ab6786309a7ac3ab7e198966a869e
+          path: work/upstream/unixnu-xigua
+          persist-credentials: false
+      - name: Install build dependencies on the disposable Ubuntu runner
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential clang llvm lld libclang-rt-dev \
+            device-tree-compiler acpica-tools nasm uuid-dev zlib1g-dev mtools curl xz-utils \
+            bison flex glslang-tools pkg-config libdrm-dev libxml2-dev libssl-dev libelf-dev cmake patch python3-pip python-is-python3
+          bash scripts/os27.sh python-tools
+          bash scripts/os27.sh rust-tools
+      - name: Verify board sources, modem, DTB, layouts and A725 buffer tests
+        run: |
+          bash scripts/os27.sh sources
+          bash scripts/os27.sh references --fetch
+          bash scripts/os27.sh inventory
+      - name: Test NativeMetal and cross-compile arm64e Rust FFI
+        run: bash scripts/os27.sh rust
+      - name: Check Linux Mesa and A725 smoke test
+        run: |
+          bash scripts/os27.sh mesa
+          bash scripts/os27.sh air
+      - name: Verify public Mu sources and eight AArch64 EFI targets
+        run: bash scripts/os27.sh uefi build -j4
+      - name: Print limited diagnostic tails
+        if: failure()
+        run: |
+          for log in "$MARBLE_OUTPUT"/logs/os27-*.log "$MARBLE_OUTPUT/build/uefi-os27/out/build.log"; do
+            if test -f "$log"; then tail -n 30 "$log" | cut -c 1-320; fi
+          done
+      - name: Upload component reports only
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: os27-linux-checks-${{ github.run_attempt }}
+          path: |
+            outputs/UniXNU_marble/reports/sources.json
+            outputs/UniXNU_marble/reports/references.json
+            outputs/UniXNU_marble/reports/rust.json
+            outputs/UniXNU_marble/reports/air-a725.json
+            outputs/UniXNU_marble/reports/mesa-host.json
+            outputs/UniXNU_marble/reports/uefi.json
+          if-no-files-found: warn
+          retention-days: 5
+
+  ios-mesa:
+    if: github.event.repository.visibility == 'public'
+    runs-on: xcode-27
+    timeout-minutes: 55
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      MARBLE_MESA_NO_FALLBACK: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: work/UniXNU-marble
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Check Apple SDK and compiler target
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos clang --version
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.2
+          test "$(xcodebuild -version | awk '/Build version/ {print $3}')" = 27B52
+          python -m pip install -r scripts/os27-requirements.txt
+          PYTHONPATH=scripts python - <<'PY'
+          from check_os27 import IOS_TARGET, PATCH, MESA_PATCH, digest
+          if IOS_TARGET != 'arm64e-apple-ios27.2' or digest(PATCH) != MESA_PATCH:
+              raise SystemExit('Review Mesa patch and ABI target')
+          PY
+          xcrun --sdk iphoneos clang -target arm64e-apple-ios27.2 -mkernel -xc -c /dev/null -o "$RUNNER_TEMP/abi.o"
+          xcrun lipo "$RUNNER_TEMP/abi.o" -verify_arch arm64e
+      - name: Build pinned host glslang and iOS Mesa
+        run: |
+          for formula in flex bison; do brew list --versions "$formula" || brew install "$formula"; done
+          export PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH"
+          git clone --depth 1 -b 15.1.0 https://github.com/KhronosGroup/glslang.git "$RUNNER_TEMP/glslang-src"
+          test "$(git -C "$RUNNER_TEMP/glslang-src" rev-parse HEAD)" = 1062752a891c95b2bfeed9e356562d88f9df84ac
+          cmake -S "$RUNNER_TEMP/glslang-src" -B "$RUNNER_TEMP/glslang-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DENABLE_OPT=OFF -DGLSLANG_TESTS=OFF -DENABLE_HLSL=OFF
+          cmake --build "$RUNNER_TEMP/glslang-build" --target glslang-standalone -j3
+          ln -s "$RUNNER_TEMP/glslang-build/StandAlone/glslang" "$RUNNER_TEMP/glslangValidator"
+          export PATH="$RUNNER_TEMP:$PATH"
+          glslangValidator --version
+          python scripts/build_marble_mesa.py
+      - name: Check each Mach-O object and export only public Mesa libraries and headers
+        run: |
+          python scripts/verify_os27_mesa.py ios --export "$GITHUB_WORKSPACE/mesa27"
+          cd "$GITHUB_WORKSPACE/mesa27"
+          shasum -a 256 -c SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mesa-85fda3b3-arm64e-ios27.2-${{ github.run_attempt }}
+          path: mesa27/
+          if-no-files-found: error
+          retention-days: 5

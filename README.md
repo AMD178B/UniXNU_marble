@@ -2,14 +2,65 @@
 
 设备为 Redmi Note 12 Turbo 或 POCO F5，平台 SM7475，GPU Adreno 725。设备仓与 [NativeMetal](https://github.com/FoXLinne/NativeMetal) 使用 `os27` 分支。开发版采用 RootStage 常驻 USB，固件占用亲和编号 `0x100` 的核心，XNU 使用七核。
 
-设备上游为 [UniXNU-fuxi](https://github.com/UniXNU/UniXNU-fuxi)。对照 Xiaomi 13 的 iOS 驱动时使用 `upstream/main`，本地源码位于 `work/upstream/UniXNU-fuxi`。Adreno 740 的图形与显示实现可供对照，marble 使用 SM7475 的硬件配置。上游版本记录见 [upstream_revisions.json](upstream_revisions.json)。
+设备上游为 [UniXNU-fuxi](https://github.com/UniXNU/UniXNU-fuxi)。对照 Xiaomi 13 的 iOS 驱动时使用 `fuxi/main`，本地源码位于 `work/upstream/UniXNU-fuxi`。Adreno 740 的图形与显示实现可供对照，marble 使用 SM7475 的硬件配置。上游版本记录见 [upstream_revisions.json](upstream_revisions.json)。
 
 在设备仓配置 Git 远程时执行以下命令。
 
 ```sh
-git remote add upstream https://github.com/UniXNU/UniXNU-fuxi.git
-git fetch --no-tags upstream
+git remote add fuxi https://github.com/UniXNU/UniXNU-fuxi.git
+git fetch --no-tags fuxi
 ```
+
+## os27 component builds on WSL2 and GitHub Actions
+
+The board targets **iOS 27.3.1 (24C101)** with a separate **27.2 (24B119)** kernel ABI and XNU **12377.121.6**. Keep all three pins. Device builds still require the matching board SDK, iPhoneOS toolchain and local runtime inputs. This branch uses `origin` for the fork, `upstream/os27` for FoXLinne's board, and `fuxi/main` for Xiaomi 13 reference code.
+
+### Build the public components
+
+Use Ubuntu 26.04 x86-64 under WSL2 with a workspace on D: outside the checkout. On a fresh machine, use the packages from the Linux job in [marble27.yml](.github/workflows/marble27.yml). Install them in the distro or supply them through a local prefix. The following layout matches CI. Existing clean Git checkouts can be pointed to with `MARBLE_NATIVE_METAL`, `MARBLE_XIGUA` and `MARBLE_QCOM_BASEBAND`.
+
+```bash
+# In the board checkout. Use a new directory for a clean build.
+export MARBLE_WORKSPACE=/mnt/d/UniXNU/os27
+export MARBLE_OUTPUT="$MARBLE_WORKSPACE/outputs/UniXNU_marble"
+export MARBLE_NATIVE_METAL="$MARBLE_WORKSPACE/work/upstream/NativeMetal"
+export MARBLE_XIGUA="$MARBLE_WORKSPACE/work/upstream/unixnu-xigua"
+export MARBLE_QCOM_BASEBAND="$MARBLE_WORKSPACE/work/upstream/QcomBaseband-marble"
+# Only if the corresponding checkout is missing
+git clone -b os27 https://github.com/FoXLinne/NativeMetal.git "$MARBLE_NATIVE_METAL"
+git -C "$MARBLE_NATIVE_METAL" switch --detach c3115441c989448d3baae773109016e10b47c716
+git clone https://github.com/breezeczz/unixnu-xigua.git "$MARBLE_XIGUA"
+git -C "$MARBLE_XIGUA" switch --detach cba129f3219ab6786309a7ac3ab7e198966a869e
+git clone https://github.com/UniXNU/QcomBaseband.git "$MARBLE_QCOM_BASEBAND"
+git -C "$MARBLE_QCOM_BASEBAND" switch --detach dd0199cf3300764ed52b23f4a47761f91fab21a2
+
+bash scripts/os27.sh python-tools
+bash scripts/os27.sh rust-tools
+bash scripts/os27.sh sources
+bash scripts/os27.sh references --fetch --stage
+bash scripts/os27.sh rust
+bash scripts/os27.sh mesa
+bash scripts/os27.sh air
+bash scripts/os27.sh uefi build --stage
+bash scripts/os27.sh inventory
+```
+
+Use `uefi verify --stage` on an existing build. The UEFI build reads tracked sources from HEAD. Keep the referenced subtrees clean. `MARBLE_MESA_MIRROR` can point to an existing Git mirror. `MARBLE_HOST_BUILD` may select a fresh build folder below `MARBLE_OUTPUT`. The Linux libraries contain x86-64 ELF objects. Only the separate macOS CI job produces the arm64e iOS Mesa archives. Both require Mesa `85fda3b3` and the current patch. A passing A725 fixture covers one cold compile and warm cache hit. Run `bash scripts/os27.sh air --reuse --regression` separately for the broader upstream AIR suite.
+
+### 本机输入与验收
+
+`scripts/os27.sh` 把工具、缓存、临时目录和编译产物放在指定输出树。引用源码和语音包位于工作区的 `references/`、`cache/`。WSL2 下两处根目录均须位于 D 盘。只读引用已有上游仓，不要把旧版输出目录设成新版本输入。以下命令仅供本机核验，无需连接手机。
+
+| 步骤 | 所需输入与结果 |
+| --- | --- |
+| `lzfse`，再依次执行 `ipsw kernel --stage`、`ipsw system --stage`、`ipsw d37 --stage` | 使用固定 Apple URL 的分段读取，限制下载量，核对内核、设备树及信任缓存。系统卷只查归档目录，不下载或挂载整卷。 |
+| `trees`、`ioaudio`、`closure` | 校验两棵设备树、IOAudio 槽位和原版内核集合的依赖关系。符号匹配仍需本地链接的内核。 |
+| `dsp`、`gpu-reuse` | 通过 `MARBLE_MODEM` 和 `MARBLE_STOCK_MANIFEST` 读取匹配的 NON-HLOS 和清单。通过 `MARBLE_GPU_ZIP` 检验原始 GMU、SQE、ZAP，不装入 SDK。 |
+| `sensors`、`voice` | 提供 `MARBLE_SENSORS`、`MARBLE_VENDOR` 和 `MARBLE_AUDIOREACH`。后者使用 [AudioReach](https://github.com/AudioReach/audioreach-graphservices) 的 `49cabef6adee2939530591220537d563519866dc`。 |
+| `series "$MARBLE_WORKSPACE/references/xnu"` | 在临时 Git 索引按组重放补丁。退出 1 时看 `reports/xnu-series.json`。诊断组只验证补丁次序，不能作正式构建依据。 |
+| `inventory`、`strict` | 查看 `reports/inputs.json`。前者只生成清单，后者缺必需项时退出 2。文件存在与内容哈希通过分别记为 `present` 和 `verified`。 |
+
+例如，执行 `bash scripts/os27.sh trees`。完整入口首先读取 `inputs/sdk/marble-boot/obj/MarbleCpu.command.json`，还依赖原始编译记录、链接参数、种子库、系统卷、运行资源和本机板级信息。请先核实这些输入的版本、出处和适用设备。旧版存储配置不能用于推断当前设备的分区。CI 仅检查公开组件，上传白名单内的报告、Mesa 库与头文件，不需要设备身份、固件或仓库密钥。
 
 ## 构建
 
