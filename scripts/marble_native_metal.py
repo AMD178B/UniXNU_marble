@@ -91,7 +91,7 @@ def build_rust_ffi(out_dir: Path) -> Path:
     std_vendor = Path(sysroot) / 'lib/rustlib/src/rust/library/vendor'
     run([
         'cargo', '+1.98.0', '-Z', 'build-std=std,panic_unwind',
-        'build', '--release', '--offline',
+        'build', '--release', '--offline', '--locked',
         '--config', 'source.crates-io.replace-with="rust-std-vendor"',
         '--config', f'source.rust-std-vendor.directory="{std_vendor}"',
         '--manifest-path', NM_REPO / 'Cargo.toml',
@@ -218,6 +218,28 @@ def sign_4k(target: Path, identifier: str) -> str:
     return re.search(r'^CDHash=([0-9a-f]{40})$', detail, re.M)[1]
 
 
+def link_plugin_binary(exe, link_map, sdk, objs, pac_ffi):
+    mesa_libs = [MESA_BLD / rel for rel in MESA_LIBS]
+    for lib in mesa_libs:
+        if not lib.is_file():
+            raise RuntimeError(f'Missing Mesa compiler archive: {lib}')
+
+    # Some public iPhoneOS SDKs omit IOKit.tbd. NativeMetal also supports the
+    # SDK without its headers. The normal linker must still resolve every symbol.
+    kit = Path(sdk) / 'System/Library/Frameworks/IOKit.framework/IOKit.tbd'
+    frameworks = ['-framework', 'IOKit'] if kit.is_file() else []
+    run([
+        'xcrun', 'clang++', '-target', IOS_TARGET, '-isysroot', sdk,
+        '-bundle', '-O2',
+        *objs, pac_ffi, *mesa_libs,
+        '-Wl,-dead_strip', f'-Wl,-map,{link_map}',
+        '-lobjc', '-lc++', '-lz',
+        '-framework', 'Foundation', '-framework', 'Metal',
+        '-framework', 'IOSurface', '-framework', 'CoreFoundation',
+        *frameworks, '-o', exe,
+    ])
+
+
 def build_plugin(out_dir):
     sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -237,22 +259,7 @@ def build_plugin(out_dir):
 
     exe = bundle / 'NativeAdrenoMetal'
     link_map = out_dir / 'NativeAdrenoMetal.map'
-    mesa_libs = [MESA_BLD / rel for rel in MESA_LIBS]
-    for lib in mesa_libs:
-        if not lib.is_file():
-            raise RuntimeError(f'Missing Mesa compiler archive: {lib}')
-
-    run([
-        'xcrun', 'clang++', '-target', IOS_TARGET, '-isysroot', sdk,
-        '-bundle', '-O2',
-        *objs, pac_ffi, *mesa_libs,
-        '-Wl,-dead_strip', f'-Wl,-map,{link_map}',
-        '-lobjc', '-lc++', '-lz',
-        '-framework', 'Foundation', '-framework', 'Metal',
-        '-framework', 'IOSurface', '-framework', 'CoreFoundation',
-        '-framework', 'IOKit',
-        '-o', exe,
-    ])
+    link_plugin_binary(exe, link_map, sdk, objs, pac_ffi)
 
     # Rewrite Rust indirect branches through RustPacBoundary trampolines for arm64e PAC safety.
     run([sys.executable, UNIXNU_SOURCE / 'scripts/rust-pac-rewrite.py',

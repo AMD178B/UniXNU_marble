@@ -28,11 +28,19 @@ HEADERS = (
 
 
 def ios_object(data):
+    check_macho(data, 1, 'MH_OBJECT')
+
+
+def ios_bundle(data):
+    check_macho(data, 8, 'MH_BUNDLE')
+
+
+def check_macho(data, expected, description):
     if len(data) < 32:
         raise ValueError('Truncated object')
     magic, cpu, sub, kind, commands, size = struct.unpack_from('<6I', data)
-    if (magic, cpu, sub & 0xffffff, kind) != (0xfeedfacf, 0x100000c, 2, 1):
-        raise ValueError('Expected arm64e Mach-O MH_OBJECT')
+    if (magic, cpu, sub & 0xffffff, kind) != (0xfeedfacf, 0x100000c, 2, expected):
+        raise ValueError('Expected arm64e Mach-O ' + description)
     major, minor = map(int, DEPLOYMENT_TARGET.split('.'))
     pos, end = 32, 32 + size
     if end > len(data):

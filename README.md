@@ -62,6 +62,10 @@ bash scripts/os27.sh inventory
 
 省略 `--stage` 仅校验。导入器比对 ZIP 摘要、条目、内部校验清单、Mesa 提交和补丁，逐个检查 arm64e 对象的 iOS 部署版本。它拒绝覆盖已有差异，重复导入相同内容可安全通过。`MARBLE_MESA_SOURCE` 只读复用 Linux 构建时已打过补丁的源码头文件。Linux 静态库继续留在主机构建目录。此操作仍需另行提供设备 SDK、系统卷及运行时资源。
 
+### What the macOS checks cover
+
+The macOS job compiles 15 NativeMetal translation units against the **exported** headers. It builds Rust with the pinned toolchain, verifies a raw arm64e iOS 27.2 bundle link and runs the A725 fixture with a separate macOS host compiler. The iOS binary is never run. Only checksums and reports from those checks are exported. The system shader cache still requires the actual mounted 24C101 OS, the matching host executable and its hash. The fixture never enters the system inputs.
+
 ### 本机输入与验收
 
 `scripts/os27.sh` 把工具、缓存、临时目录和编译产物放在指定输出树。引用源码和语音包位于工作区的 `references/`、`cache/`。WSL2 下两处根目录均须位于 D 盘。只读引用已有上游仓，不要把旧版输出目录设成新版本输入。以下命令仅供本机核验，无需连接手机。

@@ -103,6 +103,7 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       HOMEBREW_NO_AUTO_UPDATE: '1'
       MARBLE_MESA_NO_FALLBACK: '1'
+      ZERO_AR_DATE: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -164,6 +165,8 @@ jobs:
         run: |
           for formula in flex bison; do brew list --versions "$formula" || brew install "$formula"; done
           export PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH"
+          echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix flex)/bin" >> "$GITHUB_PATH"
           git clone --depth 1 -b 15.1.0 https://github.com/KhronosGroup/glslang.git "$RUNNER_TEMP/glslang-src"
           test "$(git -C "$RUNNER_TEMP/glslang-src" rev-parse HEAD)" = 1062752a891c95b2bfeed9e356562d88f9df84ac
           cmake -S "$RUNNER_TEMP/glslang-src" -B "$RUNNER_TEMP/glslang-build" -G Ninja \
@@ -172,6 +175,9 @@ jobs:
           ln -s "$RUNNER_TEMP/glslang-build/StandAlone/glslang" "$RUNNER_TEMP/glslangValidator"
           export PATH="$RUNNER_TEMP:$PATH"
           glslangValidator --version
+          mkdir "$RUNNER_TEMP/marble-host-tools"
+          ln -s "$RUNNER_TEMP/glslangValidator" "$RUNNER_TEMP/marble-host-tools/glslangValidator"
+          echo "$RUNNER_TEMP/marble-host-tools" >> "$GITHUB_PATH"
           python -u scripts/build_marble_mesa.py
       - name: Check each Mach-O object and export only public Mesa libraries and headers
         run: |
@@ -185,6 +191,7 @@ jobs:
           if-no-files-found: error
           retention-days: 5
       - name: Compile NativeMetal against only the exported Mesa files
+        id: objects
         run: |
           export MARBLE_MESA_SOURCE="$MARBLE_OUTPUT/inputs/mesa-source"
           export MARBLE_OUTPUT="$RUNNER_TEMP/metal-check"
@@ -202,10 +209,30 @@ jobs:
           subprocess.run([sys.executable, 'scripts/import_marble_mesa.py', dest, digest, '--stage'], check=True)
           PY
           python -u scripts/check_os27_metal.py
+      - name: Check the iOS bundle link with Rust 1.98.0 and the pinned drivers
+        run: |
+          export MARBLE_MESA_SOURCE="$MARBLE_OUTPUT/inputs/mesa-source"
+          export MARBLE_OUTPUT="$RUNNER_TEMP/metal-check"
+          rustup toolchain install 1.98.0 --profile minimal --component rust-src,llvm-tools-preview
+          rustc +1.98.0 --version | grep -F 'rustc 1.98.0 (88d9e12ae'
+          host=$(rustc +1.98.0 -vV | awk '/^host:/ {print $2}')
+          export MARBLE_LLVM_BIN="$(rustc +1.98.0 --print sysroot)/lib/rustlib/$host/bin"
+          test -x "$MARBLE_LLVM_BIN/llvm-objcopy"
+          python -u scripts/check_os27_mac.py link
+      - name: Build the macOS A725 compiler and check a cold compile and a warm cache hit
+        if: ${{ !cancelled() && steps.objects.outcome == 'success' }}
+        run: |
+          export MARBLE_MESA_SOURCE="$MARBLE_OUTPUT/inputs/mesa-source"
+          export MARBLE_OUTPUT="$RUNNER_TEMP/metal-check"
+          python -u scripts/check_os27_mac.py air
       - name: Save object checksums without temporary object files
+        if: ${{ !cancelled() && steps.objects.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: os27-metal-checks-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/metal-check/reports/metal-objects.json
+          path: |
+            ${{ runner.temp }}/metal-check/reports/metal-objects.json
+            ${{ runner.temp }}/metal-check/reports/metal-link.json
+            ${{ runner.temp }}/metal-check/reports/air-a725.json
           if-no-files-found: error
           retention-days: 5

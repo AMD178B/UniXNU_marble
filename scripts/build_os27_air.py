@@ -15,7 +15,7 @@ from marble_native_metal import NM_REPO
 from verify_os27_mesa import HOST_BUILD, verify
 
 
-def build(nm, src, obj, out, jobs):
+def build(nm, src, obj, out, jobs, *, worker_only=False):
     air = nm / 'cpp/air-to-nir'
     out.mkdir(parents=True, exist_ok=True)
     common = [os.environ.get('CXX', 'clang++'), '-std=c++20', '-O2', '-DNDEBUG',
@@ -28,15 +28,21 @@ def build(nm, src, obj, out, jobs):
                         (obj, ['src', 'src/compiler', 'src/compiler/nir', 'src/freedreno/ir3', 'src/freedreno/isa'])]:
         for name in names:
             common.extend(['-isystem', root / name])
-    libraries = ['-Wl,--start-group', *[obj / x for x in MESA_LIBS],
-                 '-Wl,--end-group', '-lpthread', '-lm', '-ldl', '-lz']
+    archives = [obj / x for x in MESA_LIBS]
+    if sys.platform == 'darwin':
+        libraries = [*archives, '-lpthread', '-lm', '-lz']
+    else:
+        libraries = ['-Wl,--start-group', *archives, '-Wl,--end-group', '-lpthread', '-lm', '-ldl', '-lz']
     def compile_source(name):
         target = out / (name + '.o')
         sp.run([*common, '-c', air / 'src' / name, '-o', target], check=True)
         return target
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         objects = list(pool.map(compile_source, AIR_SOURCES))
-    for folder, name in [('tools', 'nm_air_precompile'), ('tests', 'test_air_v6_unit')]:
+    tools = [('tools', 'nm_air_precompile')]
+    if not worker_only:
+        tools.append(('tests', 'test_air_v6_unit'))
+    for folder, name in tools:
         sp.run([*common, air / folder / (name + '.cpp'), *objects, *libraries, '-o', out / name], check=True)
 
 
