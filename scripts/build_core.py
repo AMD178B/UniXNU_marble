@@ -13,6 +13,17 @@ def prepare_power():
     # board has the low-level CPU park/resume hooks. Reuse the shared
     # root-domain policy and adapt its existing CPU affinity hooks in place.
     shared = (k.DEVICE/'patches/xnu-11417/marble-retained-sleep.patch').read_text()
+    # The 12377 board series already carries all three retained-sleep hunks.
+    # Only accept a fully reversible patch, including the ARM CPU side.
+    applied = subprocess.run(['git', 'apply', '--reverse', '--check', '--whitespace=nowarn', '-'],
+                             cwd=SRC, text=True, input=shared, capture_output=True)
+    if not applied.returncode:
+        for name in ('IOCPU.cpp', 'IOPMrootDomain.cpp'):
+            source = (SRC/'iokit/Kernel'/name).read_text()
+            unit = OUT/name
+            if not unit.exists() or unit.read_text() != source:
+                unit.write_text(source)
+        return
     root = shared.index('--- a/iokit/Kernel/IOPMrootDomain.cpp\n')
     patches = {
         'IOPMrootDomain.cpp': shared[root:].split('\n--- a/', 1)[0].rstrip('\n') + '\n',
@@ -20,7 +31,7 @@ def prepare_power():
     }
     for name, delta in patches.items():
         source = SRC/'iokit/Kernel'/name
-        patched = subprocess.run(['patch', '-s', '-f', '-F', '0', '-o', '-', source],
+        patched = subprocess.run(['patch', '-s', '-f', '-F', '0', '-r', '/dev/null', '-o', '-', source],
                                  input=delta, capture_output=True, text=True)
         if patched.returncode:
             raise RuntimeError(f'board {name} patch failed: {patched.stderr}')

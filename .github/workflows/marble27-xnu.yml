@@ -9,6 +9,7 @@ on:
       - scripts/test_xnu27_*.py
       - scripts/kernel_toolchain.py
       - scripts/build_board.py
+      - scripts/build_core.py
       - board.toml
       - profiles/os/kernel/**
       - patches/xnu/**
@@ -85,6 +86,7 @@ jobs:
           set -euo pipefail
           test -n "$ARTIFACT_PASSPHRASE"
           export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          openssl version | grep -E "^OpenSSL (3|4)\."
           python -u scripts/xnu27_pack.py
       - name: Collect first failure and per-stage tails
         if: always()

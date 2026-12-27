@@ -18,6 +18,7 @@ sys.path.insert(0, str(SHARED))
 
 def units():
     for name in ('MarbleCpu.cpp', 'MarbleDisplay.cpp', 'MarbleMetal.c',
+                 'MarbleRtc.cpp', 'MarbleCpuSleep.c', 'MarbleSystemOS.c',
                  'runtime/MarbleExecutableDirectory27.c'):
         yield 'boot', PKG / name
     yield 'storage', PKG / 'MarbleRootDisk.cpp'
@@ -26,6 +27,7 @@ def units():
     for src in gpu_sources(PKG, DRIVERS, DRIVERS, DRIVERS / 'Adreno740/NativeAdrenoAccelerator.cpp'):
         yield 'gpu', src
     yield 'platform', DRIVERS / 'ArmDTPlatform/ArmDTPlatform.cpp'
+    yield 'platform', PKG / 'runtime/ArmCpu27.cpp'
 
 
 def configure():
@@ -37,7 +39,8 @@ def configure():
     storage = next(r for r in pins() if r['name'] == 'IOStorageFamily')
     run(sys.executable, TREE / 'scripts/prepare-storage-headers.py', '--revision', storage['commit'])
     records = {}
-    for suffix, rel in [('.cpp', 'iokit/RELEASE/IOPlatformExpert.cpo'), ('.c', 'osfmk/RELEASE/startup.o')]:
+    for suffix, rel in [('.cpp', 'iokit/RELEASE/IOPlatformExpert.cpo'), ('.c', 'osfmk/RELEASE/startup.o'),
+                        ('bsd', 'bsd/RELEASE/kern_exec.o')]:
         path = BASE / (rel + '.json')
         check_object((BASE / rel).read_bytes(), rel)
         record = json.loads(path.read_text().strip().rstrip(','))
@@ -45,6 +48,14 @@ def configure():
             raise ValueError('Unexpected working directory: ' + record['directory'])
         records[suffix] = record, digest(path)
     return records
+
+
+def component(source):
+    # BSD clients require its sys/types.h and private VFS headers. The Mach
+    # startup template would pick osfmk/libsa/types.h and a different dev_t.
+    if source.name in ('MarbleMetal.c', 'MarbleExecutableDirectory27.c', 'MarbleSystemOS.c'):
+        return 'bsd'
+    return source.suffix
 
 
 def command(template, source, obj):
@@ -64,6 +75,9 @@ def command(template, source, obj):
         elif flag not in ('-MD', '-MP', '-MMD') and not flag.startswith('-Werror'):
             flags.append(flag)
     flags.extend(['-mgeneral-regs-only', '-DMARBLE_IOS27=1', '-o', str(obj)])
+    if source.name in ('MarbleUfs.cpp', 'MarbleMetal.c', 'MarbleExecutableDirectory27.c', 'MarbleSystemOS.c'):
+        # Resolve private headers such as kern/ast.h only after exported headers.
+        flags.extend(['-idirafter', str(SDK / 'xnu/osfmk')])
     result = dict(source=str(source), arguments=flags, directory=record['directory'],
                   template_sha256=sha, source_sha256=digest(source))
     if not valid_recipe(result, True) or flags.count(str(source)) != 1 or flags.count('-o') != 1:
@@ -82,7 +96,7 @@ def main():
         names.add(source.stem)
         obj = SDK / ('marble-' + group) / 'obj' / (source.stem + '.o')
         record = obj.with_suffix('.command.json')
-        recipe = command(records[source.suffix], source, obj)
+        recipe = command(records[component(source)], source, obj)
         save(record, recipe)
         if source.stem == 'MarbleExecutableDirectory27' and not (OUT / 'MarblePosterProviders.inc').is_file():
             # build_device.poster_provider_table derives this from the real runtime.gpuaddon.
@@ -91,17 +105,21 @@ def main():
         p = sp.run(recipe['arguments'], cwd=recipe['directory'], text=True, stdout=sp.PIPE, stderr=sp.STDOUT)
         if p.returncode:
             stats['failed'][source.name] = p.returncode
-            print(source.name, 'failed', p.returncode, p.stdout[:2400], flush=True)
+            errors = [line for line in p.stdout.splitlines() if 'error:' in line]
+            print(source.name, 'failed', p.returncode, *errors[:12], p.stdout[:10000], sep='\n', flush=True)
             continue
         check_object(obj.read_bytes(), source.name)
         stats['compiled'][source.name] = dict(object=digest(obj), recipe=digest(record))
         if group == 'platform':
-            lib = INPUTS / 'kernel/libArmDTPlatform.a'
+            lib = INPUTS / 'kernel' / ('libArmCpu.a' if source.stem == 'ArmCpu27' else 'libArmDTPlatform.a')
             lib.parent.mkdir(exist_ok=True)
             run('xcrun', 'libtool', '-static', '-o', lib, obj)
     save(REPORTS / 'board.json', stats)
     print({key: len(value) for key, value in stats.items()})
-    if stats['failed'] or not stats['compiled']:
+    expected = {s.name for _, s in units()}
+    permitted = {'MarbleExecutableDirectory27.c'}
+    if (stats['failed'] or not set(stats['deferred']) <= permitted or
+            set(stats['compiled']) | set(stats['deferred']) != expected):
         raise SystemExit('Board compilation failed')
 
 
