@@ -1,5 +1,3 @@
-# Only Marble additions after arch, SoC and the OS ABI series. See series.11417
-# for the legacy selection. Common arm64e, union FS and pmap changes live in arch.
 ../xnu-11417/native-rtc.patch
 ../xnu-11417/early-video-console.patch
 ../xnu-11417/fractional-mhz-microtime.patch

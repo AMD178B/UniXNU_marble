@@ -6,6 +6,9 @@ on:
     paths:
       - .github/workflows/marble27.yml
       - scripts/*os27*
+      - board.toml
+      - patches/xnu/series
+      - profiles/os/kernel/patches/xnu/series
       - scripts/tests/host_tools.py
       - scripts/tests/os27_air_fixture.cpp
       - scripts/build_marble_mesa.py
