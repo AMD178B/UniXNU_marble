@@ -112,17 +112,46 @@ jobs:
       - name: Check Apple SDK and compiler target
         run: |
           xcodebuild -version
+          echo "Checking SDK and compiler build"
           xcrun --sdk iphoneos clang --version
           test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.2
           test "$(xcodebuild -version | awk '/Build version/ {print $3}')" = 27B52
           python -m pip install -r scripts/os27-requirements.txt
+          echo 'Checking board target and Mesa patch'
           PYTHONPATH=scripts python - <<'PY'
           from check_os27 import IOS_TARGET, PATCH, MESA_PATCH, digest
           if IOS_TARGET != 'arm64e-apple-ios27.2' or digest(PATCH) != MESA_PATCH:
               raise SystemExit('Review Mesa patch and ABI target')
           PY
-          xcrun --sdk iphoneos clang -target arm64e-apple-ios27.2 -mkernel -xc -c /dev/null -o "$RUNNER_TEMP/abi.o"
-          xcrun lipo "$RUNNER_TEMP/abi.o" -verify_arch arm64e
+          echo "Board target and Mesa source checks passed"
+      - name: Inspect user and kernel Mach-O headers and deployment versions
+        run: |
+          printf '%s\n' 'int marble_abi_probe(void) { return 27; }' > "$RUNNER_TEMP/abi.c"
+          for kind in user kernel; do
+            echo "Building $kind ABI probe"
+            obj="$RUNNER_TEMP/$kind-abi.o"
+            if [[ "$kind" == kernel ]]; then
+              xcrun --sdk iphoneos clang -target arm64e-apple-ios27.2 -mkernel -c "$RUNNER_TEMP/abi.c" -o "$obj"
+            else
+              xcrun --sdk iphoneos clang -target arm64e-apple-ios27.2 -c "$RUNNER_TEMP/abi.c" -o "$obj"
+            fi
+            xcrun otool -hv "$obj"
+            xcrun otool -l "$obj" | grep -A5 LC_BUILD_VERSION
+            if xcrun lipo "$obj" -verify_arch arm64e; then
+              echo "lipo accepted $kind arm64e"
+            else
+              echo "lipo exit $? for $kind, inspecting subtype and platform directly"
+            fi
+            PYTHONPATH=scripts python - "$obj" <<'PY'
+          import struct, sys
+          from pathlib import Path
+          from verify_os27_mesa import ios_object
+          data = Path(sys.argv[1]).read_bytes()
+          print("Mach-O header:", [hex(n) for n in struct.unpack_from('<6I', data)])
+          ios_object(data)
+          print("Verified arm64e MH_OBJECT with iOS 27.2 deployment")
+          PY
+          done
       - name: Build pinned host glslang and iOS Mesa
         run: |
           for formula in flex bison; do brew list --versions "$formula" || brew install "$formula"; done
@@ -135,7 +164,7 @@ jobs:
           ln -s "$RUNNER_TEMP/glslang-build/StandAlone/glslang" "$RUNNER_TEMP/glslangValidator"
           export PATH="$RUNNER_TEMP:$PATH"
           glslangValidator --version
-          python scripts/build_marble_mesa.py
+          python -u scripts/build_marble_mesa.py
       - name: Check each Mach-O object and export only public Mesa libraries and headers
         run: |
           python scripts/verify_os27_mesa.py ios --export "$GITHUB_WORKSPACE/mesa27"
