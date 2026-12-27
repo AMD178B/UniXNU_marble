@@ -13,8 +13,18 @@ REQUIRED = {'sm7475_bmi26x_0.json','sm7475_tcs3701.json','sm7475_irq.json','sm74
 
 
 def pack(source):
-    listing = (source/'_etc_sensors_config.lst').read_text()
-    names = re.findall(r'^\s*\d+\s+1\s+([A-Za-z0-9_.-]+\.json)\s*$',listing,re.M)
+    # Accept either a flat dump.erofs export or the intact vendor/etc/sensors tree.
+    flat = source / '_etc_sensors_config.lst'
+    if flat.is_file():
+        listing = flat.read_text()
+        names = re.findall(r'^\s*\d+\s+1\s+([A-Za-z0-9_.-]+\.json)\s*$',listing,re.M)
+    else:
+        directory = source / 'config'
+        if directory.is_symlink() or not directory.is_dir():
+            raise ValueError('Expected a regular config directory under vendor/etc/sensors')
+        names = [p.name for p in directory.glob('*.json')]
+        if any(not re.fullmatch(r'[A-Za-z0-9_.-]+\.json', name) for name in names):
+            raise ValueError('Invalid vendor config filename')
     if len(names)!=31 or len(set(names))!=31 or not REQUIRED.issubset(names):
         raise ValueError('Expected the complete marble vendor config listing')
     files = [('sns_reg_config','sns_reg_config')]+[('config/'+n,n) for n in sorted(names)]
@@ -23,7 +33,7 @@ def pack(source):
     payload=bytearray()
     manifest=[]
     for name,local in files:
-        path=source/local
+        path = source / (local if flat.is_file() else name)
         if not path.is_file() or path.is_symlink():
             raise ValueError('Expected a regular vendor file: '+local)
         data=path.read_bytes()

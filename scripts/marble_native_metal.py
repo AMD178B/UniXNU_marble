@@ -16,12 +16,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 DEVICE = Path(__file__).resolve().parents[1]
 WORK = DEVICE.parent
 ROOT_WS = WORK.parent
-NM_REPO = WORK / 'upstream/NativeMetal'
+NM_REPO = Path(os.environ.get('MARBLE_NATIVE_METAL', WORK / 'upstream/NativeMetal')).resolve()
 UNIXNU_SOURCE = DEVICE / 'shared/source'
 from target import INPUTS, IOS_TARGET, DEPLOYMENT_TARGET
 MESA_SRC = INPUTS / 'mesa-source'
 MESA_BLD = INPUTS / 'mesa-build'
-LLVM_OBJCOPY = Path('/opt/homebrew/opt/llvm/bin/llvm-objcopy')
+LLVM_OBJCOPY = Path(os.environ.get('MARBLE_LLVM_BIN', '/opt/homebrew/opt/llvm/bin')) / 'llvm-objcopy'
 
 PM4_SOURCES = (
     'src/ib_writer.cpp',

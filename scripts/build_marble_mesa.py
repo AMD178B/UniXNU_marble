@@ -64,6 +64,8 @@ def main():
     cross.write_text('\n'.join(lines) + '\n')
     setup = [sys.executable, '-m', 'mesonbuild.mesonmain', 'setup', MESA_BLD, MESA_SRC,
              '--cross-file', cross, *['-D' + opt for opt in OPTIONS]]
+    if os.environ.get('MARBLE_MESA_NO_FALLBACK') == '1':
+        setup.append('--wrap-mode=nofallback')
     if (MESA_BLD / 'build.ninja').exists():
         setup.append('--reconfigure')
     subprocess.run(setup, check=True)

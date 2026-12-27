@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Build a reproducible, local-only AudioReach handset graph from a stock vendor EROFS image."""
+"""Build a reproducible, local-only AudioReach handset graph from a stock vendor EROFS image or extracted root."""
 import argparse
 import hashlib
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 
 REVISION = '49cabef6adee2939530591220537d563519866dc'
@@ -103,19 +104,31 @@ def assemble(work, route='single'):
     return bytes(pack) + bytes(capacity - len(pack))
 
 
+def read_vendor(vendor, name):
+    # Only accept the pinned stock calibration files from this board.
+    if name not in {'etc/acdbdata/Forte/' + leaf for leaf in INPUTS} | {VAD_MODEL}:
+        raise ValueError('Unexpected calibration path')
+    if vendor.is_dir():
+        data = (vendor / name).resolve(strict=True)
+        if not data.is_relative_to(vendor.resolve()):
+            raise ValueError('Calibration path escapes vendor root')
+        return data.read_bytes()
+    return subprocess.check_output(['dump.erofs', '--cat', '--path=/' + name, vendor])
+
+
 def build(vendor, library, out, route='single'):
     commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=library, text=True).strip()
     checked(commit == REVISION, 'unexpected AudioReach graphservices revision')
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
         for name, sha in INPUTS.items():
-            data = subprocess.check_output(['dump.erofs', '--cat', '--path=/etc/acdbdata/Forte/' + name, vendor])
+            data = read_vendor(vendor, 'etc/acdbdata/Forte/' + name)
             checked(hashlib.sha256(data).hexdigest() == sha, 'unexpected Forte input ' + name)
             (work / name).write_bytes(data)
         if route == 'rve':
             # ACDB silently returns a shorter persistent block when this
             # external model is absent. Require the stock file and full graph.
-            model = subprocess.check_output(['dump.erofs', '--cat', '--path=/' + VAD_MODEL, vendor])
+            model = read_vendor(vendor, VAD_MODEL)
             checked(hashlib.sha256(model).hexdigest() == VAD_SHA, 'unexpected Forte VAD model')
             dest = work / 'vendor' / VAD_MODEL
             dest.parent.mkdir(parents=True)
@@ -135,7 +148,9 @@ def build(vendor, library, out, route='single'):
         sources.append(io)
         sources += [osal / ('ar_osal_' + x + '.c') for x in ('heap', 'log', 'mem_op', 'mutex', 'string')]
         program = work / 'extract'
-        subprocess.run(['clang', '-O1', '-std=gnu11', '-DLINUX_ENABLED', '-DAR_OSAL_USE_SYSLOG',
+        # Android's __unused annotation is absent from the glibc headers.
+        host_flags = ['-D__unused=__attribute__((__unused__))'] if sys.platform.startswith('linux') else []
+        subprocess.run(['clang', '-O1', '-std=gnu11', '-DLINUX_ENABLED', '-DAR_OSAL_USE_SYSLOG', *host_flags,
                         '-Wno-incompatible-pointer-types', '-Wno-incompatible-function-pointer-types',
                         '-Wno-int-conversion', '-Wno-implicit-function-declaration', '-Wno-address-of-packed-member',
                         '-Wno-deprecated-declarations', '-Wno-tautological-constant-out-of-range-compare',
@@ -277,7 +292,7 @@ def header(source, output, alternates=None):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('vendor', type=Path)
+    parser.add_argument('vendor', type=Path, help='EROFS image or extracted vendor root containing etc/acdbdata')
     parser.add_argument('graphservices', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--route', choices=ROUTES, default='single')

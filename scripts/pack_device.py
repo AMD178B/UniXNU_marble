@@ -2,11 +2,13 @@
 """Assemble the marble RootStage boot partition image."""
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import tomllib
 from copy import deepcopy
 import zlib
@@ -18,6 +20,22 @@ from target import (BUILD, DEVICE, IMAGE, INPUTS, KERNEL, STORAGE, SYSTEM,
 from marble_display_geometry import display_geometry, display_layout
 
 
+def _device_tree_data(data, output):
+    if not data.startswith((b'bvx2', b'bvxn', b'bvx-')):
+        return data
+    if sys.platform.startswith('linux'):
+        from unixnu.util import lzfse
+        decoder = [lzfse(), '-decode']
+    else:
+        decoder = ['/usr/bin/compression_tool', '-decode', '-a', 'lzfse']
+    # Keep the reference volumes and previously unpacked files untouched.
+    with tempfile.TemporaryDirectory(dir=output) as directory:
+        packed, decoded = Path(directory) / 'input.lzfse', Path(directory) / 'output.adt'
+        packed.write_bytes(data)
+        subprocess.run([*decoder, '-i', packed, '-o', decoded], check=True)
+        return decoded.read_bytes()
+
+
 def original_apple_adt(root, profile):
     sys.path.insert(0, str(DEVICE / 'shared/source/scripts'))
     from unixnu.ipsw import im4p_payload
@@ -26,12 +44,7 @@ def original_apple_adt(root, profile):
     if digest(path) != profile['ipsw']['sha256'][name]:
         raise ValueError('Target Apple device tree differs from its pinned digest')
     data = im4p_payload(path.read_bytes())
-    if data.startswith((b'bvx2', b'bvxn', b'bvx-')):
-        packed, decoded = root / 'apple.adt.lzfse', root / 'apple.adt'
-        packed.write_bytes(data)
-        subprocess.run(['/usr/bin/compression_tool', '-decode', '-a', 'lzfse', '-i', str(packed),
-                        '-o', str(decoded)], check=True)
-        data = decoded.read_bytes()
+    data = _device_tree_data(data, root)
     tree, end = read_adt(data)
     if end != len(data) or tree[0]['model'].rstrip(b'\0').decode() != profile['ipsw']['product']:
         raise ValueError('Apple device tree identity differs from iPhone12,1')
@@ -45,12 +58,7 @@ def ui_identity_adt(identity, output):
     if digest(path) != identity['device_tree_sha256']:
         raise ValueError('UI identity device tree differs from the pinned device reference')
     data = im4p_payload(path.read_bytes())
-    if data.startswith((b'bvx2', b'bvxn', b'bvx-')):
-        packed, decoded = output/'ui-identity.lzfse', output/'ui-identity.adt'
-        packed.write_bytes(data)
-        subprocess.run(['/usr/bin/compression_tool', '-decode', '-a', 'lzfse', '-i', str(packed),
-                        '-o', str(decoded)], check=True)
-        data = decoded.read_bytes()
+    data = _device_tree_data(data, output)
     tree, end = read_adt(data)
     expected_model = identity.get('device_tree_product', identity['product'])
     if end != len(data) or tree[0]['model'].rstrip(b'\0').decode() != expected_model:
@@ -181,7 +189,7 @@ def pack(kernel, runtime_dir, destination):
     images.append(dict(name='KernelSeed', source=str(window), format='raw', raw_bytes=window.stat().st_size,
                        sha256=digest(window)))
     total = storage_manifest(images, out)
-    platform = DEVICE / 'firmware'
+    platform = Path(os.environ.get('MARBLE_FIRMWARE', DEVICE / 'firmware')).resolve()
     stage = out / 'stage/EFI/UniXNU'
     payloads = stage / 'Payloads'
     payloads.mkdir(parents=True, exist_ok=True)

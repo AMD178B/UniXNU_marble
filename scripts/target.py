@@ -6,7 +6,7 @@ from pathlib import Path
 import tomllib
 
 DEVICE = Path(__file__).resolve().parents[1]
-WORKSPACE = DEVICE.parents[1]
+WORKSPACE = Path(os.environ.get('MARBLE_WORKSPACE', DEVICE.parents[1])).resolve()
 ROOT = Path(os.environ.get('MARBLE_OUTPUT', WORKSPACE / 'outputs/UniXNU_marble'))
 INPUTS = ROOT / 'inputs'
 BUILD = ROOT / 'build'

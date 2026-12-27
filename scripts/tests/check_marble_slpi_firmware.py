@@ -21,7 +21,8 @@ with tempfile.TemporaryDirectory(prefix='marble-slpi-') as tmp:
     data, info=join(path,args.stock)
     assert info['reference_compared'] and info['loads']==22
     (path/'image').write_bytes(data)
-    cmd=['xcrun','clang','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+    compiler=['clang'] if sys.platform.startswith('linux') else ['xcrun','clang']
+    cmd=[*compiler,'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
          '-fno-sanitize-recover=all','-I',str(pkg),str(pkg/'tests/slpi_firmware.c'),
          str(pkg/'QcomMdt.c'),'-o',str(path/'test')]
     subprocess.run(cmd,check=True)
