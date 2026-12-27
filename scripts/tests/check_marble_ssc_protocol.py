@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Host-only checks for the marble SSC wire layer. No device access or flashing."""
 from pathlib import Path
+from host_tools import CLANG_PREFIX
 import subprocess, tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,5 +31,5 @@ with tempfile.TemporaryDirectory(prefix="marble_ssc_") as td:
     src = Path(td) / "test.c"
     exe = Path(td) / "test"
     src.write_text(HARNESS)
-    subprocess.run(["xcrun", "clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-I", str(PKG), str(src), str(PKG / "MarbleSsc.c"), "-o", str(exe)], check=True)
+    subprocess.run([*CLANG_PREFIX, "clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined", "-I", str(PKG), str(src), str(PKG / "MarbleSsc.c"), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)

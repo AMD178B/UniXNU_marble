@@ -5,6 +5,7 @@ import struct
 import subprocess
 import tempfile
 from pathlib import Path
+from host_tools import CLANG_PREFIX
 
 PKG = Path(__file__).resolve().parents[2] / 'package'
 
@@ -321,7 +322,7 @@ with tempfile.TemporaryDirectory(prefix='ssc-link-') as tmp:
     src.write_text(source)
     exe = src.with_suffix('')
     flags = ['-DMARBLE_ALS_BRIDGE=1'] if os.getenv('MARBLE_ALS_BRIDGE') == '1' else []
-    subprocess.run(['xcrun', 'clang', *flags, '-std=c11', '-Wall', '-Wextra', '-Werror',
+    subprocess.run([*CLANG_PREFIX, 'clang', *flags, '-std=c11', '-Wall', '-Wextra', '-Werror',
                     '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-I', PKG, src,
                     PKG/'MarbleSsc.c', PKG/'MarbleQrtr.c', PKG/'QcomQrtr.c', '-o', exe], check=True)
     subprocess.run([exe], check=True)

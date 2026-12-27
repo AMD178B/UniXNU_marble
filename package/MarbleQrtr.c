@@ -11,6 +11,8 @@
 #include "MarbleSsc.h"
 #if defined(KERNEL)
 #include <IOKit/IOLib.h>
+#else
+#include <stdbool.h>
 #endif
 
 /* [0] stage (1 channel registered, 2 link up, 3 the DSP's hello, negative: registration failed), [1] packets in, [2] data packets in,

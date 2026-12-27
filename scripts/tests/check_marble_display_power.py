@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-2-Clause-Patent
 """Exercise the board's brightness and PM callbacks with fake DCS endpoints."""
 from pathlib import Path
+from host_tools import CLANG_PREFIX
 import subprocess
 import tempfile
 
@@ -14,6 +15,8 @@ callback_end = source.index('\npublic:', callback_begin)
 
 harness = r'''
 #include <cassert>
+#include <cstring>
+#include <array>
 #include <stdint.h>
 #include <vector>
 #include "MarbleCpuIdlePolicy.h"
@@ -21,6 +24,17 @@ using IOReturn = int;
 constexpr IOReturn kIOReturnSuccess = 0;
 constexpr uint32_t kMin = 4, kMax = 4095, kInitial = 0x133;
 struct OSObject {};
+using Fade = std::array<uint32_t, 6>;
+struct OSData {
+    Fade values;
+    static OSData *withBytes(const void *data, size_t size) {
+        assert(size == sizeof(Fade));
+        auto *d = new OSData;
+        std::memcpy(d->values.data(), data, size);
+        return d;
+    }
+    void release() { delete this; }
+};
 struct IOTimerEventSource { unsigned scheduled=0; void setTimeoutMS(unsigned) { ++scheduled; } };
 static volatile uint32_t marble_backlight_stats[8];
 static std::vector<unsigned> power, brightness, levels, notifications;
@@ -37,6 +51,11 @@ static void native_marble_display_backlight_state(bool on) {
     notifications.push_back(on);
 }
 struct MarbleBacklight : OSObject {
+    Fade lastFade{};
+    void setProperty(const char *key, const OSData *data) {
+        assert(std::strcmp(key, "MarbleFadeInfo") == 0);
+        lastFade = data->values;
+    }
     IOTimerEventSource *timer = nullptr;
     static uint32_t clamp(uint64_t n) { return n < kMin ? kMin : n > kMax ? kMax : uint32_t(n); }
     static void publishLevel(uint32_t n) { levels.push_back(n); }
@@ -61,6 +80,7 @@ int main() {
     for (unsigned level = 350; level <= 800; ++level) request(backlight, level);
     assert(power.empty() && notifications.empty() && brightness.size() == 451);
     request(backlight, 0, true, 32);
+    assert((backlight.lastFade == Fade{32, 800, kMin, 800, 2, 0}));
     assert(power.empty());
     MarbleBacklight::update(&backlight, nullptr);
     assert(power == std::vector<unsigned>{0} && levels.back() == 0);
@@ -147,7 +167,7 @@ with tempfile.TemporaryDirectory(prefix='marble-display-power-') as directory:
     executable = Path(directory) / 'test'
     source_file.write_text(harness + source[member_begin:member_end] +
                            source[callback_begin:callback_end] + cases)
-    subprocess.run(['xcrun', 'clang++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
+    subprocess.run([*CLANG_PREFIX, 'clang++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
                     '-fsanitize=address,undefined', '-I', str(repo / 'package'),
                     str(source_file), '-o', str(executable)], check=True)
     subprocess.run([str(executable)], check=True)

@@ -1,8 +1,9 @@
 from pathlib import Path
+from host_tools import CLANG_PREFIX, HOST_TESTS
 import subprocess
 
 repo = Path(__file__).resolve().parents[2]
-out = repo.parents[1] / 'outputs/UniXNU_marble/build/host-tests/cpu-dvfs-policy'
+out = HOST_TESTS / 'cpu-dvfs-policy'
 out.mkdir(parents=True, exist_ok=True)
 
 source = r'''#include "MarbleCpuIdlePolicy.h"
@@ -73,7 +74,7 @@ int main() {
 
 (out / 'test.cpp').write_text(source)
 subprocess.run([
-    'xcrun', 'clang++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
+    *CLANG_PREFIX, 'clang++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
     '-fsanitize=address,undefined', '-I', str(repo / 'package'),
     str(out / 'test.cpp'), '-o', str(out / 'test')
 ], check=True)

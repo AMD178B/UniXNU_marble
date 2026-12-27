@@ -1,19 +1,28 @@
 #!/usr/bin/env python3
 """Host verification for marble's UFS transport headers, alignment planner, range lock, buffer pool, and write cache."""
 from pathlib import Path
+from host_tools import CLANG_PREFIX, HOST_TESTS, LINUX
 import subprocess
 import tomllib
 
 repo = Path(__file__).resolve().parents[2]
-out = repo.parents[1] / 'outputs/UniXNU_marble/build/host-tests/marble-ufs'
+out = HOST_TESTS / 'marble-ufs'
 out.mkdir(parents=True, exist_ok=True)
 ufs_tests = repo / 'shared/sources/ShengUfs/tests'
 
 for name in ('CompletionWait.cpp', 'RootCommands.cpp', 'SmmuTakeover.cpp', 'TransferPoll.cpp', 'RootWindowRead.cpp'):
+    test_source = ufs_tests / name
+    if LINUX and name == 'RootWindowRead.cpp':
+        # UINT64_MAX is unsigned long on LP64 Linux; braced lists need identical types.
+        # Adapt the host fixture only. Keep the pinned component tree intact.
+        source_text = test_source.read_text()
+        if '{0ULL,UINT64_MAX}' in source_text:
+            test_source = out / name
+            test_source.write_text(source_text.replace('{0ULL,UINT64_MAX}', '{uint64_t(0),UINT64_MAX}'))
     exe = out / name.replace('.cpp', '')
     subprocess.run([
-        'xcrun', 'clang++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
-        '-fsanitize=address,undefined', '-g', str(ufs_tests / name), '-o', str(exe)
+        *CLANG_PREFIX, 'clang++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+        '-fsanitize=address,undefined', '-g', '-I', str(ufs_tests), str(test_source), '-o', str(exe)
     ], check=True)
     subprocess.run([str(exe)], check=True)
 
@@ -308,7 +317,7 @@ int main() {
 
 (out / 'marble_storage_core_test.cpp').write_text(source)
 subprocess.run([
-    'xcrun', 'clang++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-pthread',
+    *CLANG_PREFIX, 'clang++', '-std=c++17', '-Wall', '-Wextra', '-Werror', '-pthread',
     '-fsanitize=address,undefined', '-g',
     '-I', str(repo / 'package'),
     str(out / 'marble_storage_core_test.cpp'), '-o', str(out / 'marble_storage_core_test')
@@ -497,7 +506,7 @@ int main(void) {
 '''
 (out / 'marble_storage_capacity_test.c').write_text(cap_harness)
 subprocess.run([
-    'xcrun', 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror',
+    *CLANG_PREFIX, 'clang', '-std=c11', '-Wall', '-Wextra', '-Werror',
     '-fsanitize=address,undefined', '-g',
     str(out / 'marble_storage_capacity_test.c'), '-o', str(out / 'marble_storage_capacity_test')
 ], check=True)

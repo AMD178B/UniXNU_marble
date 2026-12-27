@@ -1,6 +1,7 @@
 from pathlib import Path
+from host_tools import CLANG_PREFIX, HOST_TESTS
 import subprocess
-repo=Path(__file__).resolve().parents[2];out=repo.parents[1]/'outputs/UniXNU_marble/build/host-tests/charge-source';out.mkdir(parents=True,exist_ok=True)
+repo=Path(__file__).resolve().parents[2];out=HOST_TESTS / 'charge-source';out.mkdir(parents=True,exist_ok=True)
 s=r'''#include "MarbleBattmgr.h"
 #include "MarbleChargeSourcePolicy.h"
 #include <assert.h>
@@ -33,6 +34,6 @@ int main(void){
  b.value[BmUsbOnline]=0;b.limit_due=1;assert(request(&b)==0);assert(!b.source_voltage_fault);
 }
 ''';(out/'test.c').write_text(s)
-subprocess.run(['xcrun','clang','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-I',str(repo/'package'),str(out/'test.c'),str(repo/'package/MarbleBattmgr.c'),'-o',str(out/'test')],check=True)
+subprocess.run([*CLANG_PREFIX, 'clang','-std=c11','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-I',str(repo/'package'),str(out/'test.c'),str(repo/'package/MarbleBattmgr.c'),'-o',str(out/'test')],check=True)
 subprocess.run([str(out/'test')],check=True)
 print('PASS: actual USB_SET requests honor explicit Type-C advertisements with initial1.5A requests, retain legacy class bounds, preserve PD ownership, revoke stale queues, lower reduced budgets and retain retry bounds')
