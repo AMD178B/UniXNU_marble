@@ -1,0 +1,45 @@
+name: Marble 24C101 offline first-install checks
+on:
+  workflow_dispatch:
+  push:
+    branches: [port/os27-marble]
+    paths:
+      - .github/workflows/marble27-seed.yml
+      - scripts/check_marble_seed.py
+permissions:
+  contents: read
+jobs:
+  seed:
+    if: github.repository == 'AMD178B/UniXNU_marble' && github.event.repository.visibility == 'public' && github.ref == 'refs/heads/port/os27-marble'
+    runs-on: macos-26
+    timeout-minutes: 70
+    env:
+      MARBLE_OUTPUT: ${{ github.workspace }}/marble-check
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Verify system images and exercise APFS seed creation
+        run: |
+          set -euo pipefail
+          df -h .
+          brew install blacktop/tap/ipsw
+          python -u scripts/check_marble_seed.py
+      - name: Detach only our read-only OS mount
+        if: always()
+        run: |
+          mount="$MARBLE_OUTPUT/seed-test/os"
+          if mount | grep -Fq " on $mount ("; then hdiutil detach -force "$mount"; fi
+          df -h .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: first-install-check-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.MARBLE_OUTPUT }}/reports/first-install.json
+          if-no-files-found: warn
+          retention-days: 14
