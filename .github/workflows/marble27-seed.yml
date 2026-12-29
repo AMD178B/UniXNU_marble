@@ -11,7 +11,7 @@ permissions:
 jobs:
   seed:
     if: github.repository == 'AMD178B/UniXNU_marble' && github.event.repository.visibility == 'public' && github.ref == 'refs/heads/port/os27-marble'
-    runs-on: macos-26
+    runs-on: macos-26-intel
     timeout-minutes: 70
     env:
       MARBLE_OUTPUT: ${{ github.workspace }}/marble-check
