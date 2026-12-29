@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/marble27-xnu.yml
       - scripts/xnu27_*.py
+      - scripts/marble_posters.py
       - scripts/test_xnu27_*.py
       - scripts/kernel_toolchain.py
       - scripts/build_board.py
@@ -75,6 +76,11 @@ jobs:
         run: |
           set -eo pipefail
           python -u scripts/xnu27_sdk.py lto 2>&1 | tee "$MARBLE_OUTPUT/logs/compile.log" | awk 'NR % 500 == 1 || /error:|Error [0-9]|Traceback|RELEASE commands:/ {print substr($0,1,800); fflush()}'
+      - name: Build poster table from the verified 24C101 OS
+        run: |
+          set -euo pipefail
+          brew install blacktop/tap/ipsw
+          python -u scripts/check_marble_seed.py --posters
       - name: Derive board commands and verify arm64e objects
         run: |
           set -eo pipefail

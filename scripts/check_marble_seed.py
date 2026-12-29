@@ -31,7 +31,7 @@ def image(source, key):
     return path
 
 
-def main():
+def main(posters=False):
     if sys.platform != 'darwin':
         raise SystemExit('macOS is required')
     root = ROOT / 'seed-test'
@@ -54,6 +54,17 @@ def main():
                 tree = plistlib.loads(raw)['system-entities']
                 if not any(x.get('mount-point') == str(mount) for x in tree):
                     raise ValueError('Wrong OS mount')
+                if posters:
+                    from target import BUILD
+                    from marble_posters import write_providers
+                    work = BUILD / 'kernel'
+                    work.mkdir(parents=True, exist_ok=True)
+                    cache = plistlib.loads((mount / 'System/Library/xpc/launchd.plist').read_bytes())
+                    write_providers(mount, cache, work)
+                    include = work / 'MarblePosterProviders.inc'
+                    save(ROOT / 'reports/posters.json', dict(source='OS launchd.plist', build=SYSTEM['build'],
+                         sha256=digest(include), records=len(include.read_text().splitlines())))
+                    return
                 # Both upstream tools resolve DarwinBoot relative to a different layout.
                 scratch = root / 'tools'
                 (scratch / 'scripts').mkdir(parents=True)
@@ -79,4 +90,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    main(sys.argv[1:] == ['--posters'])

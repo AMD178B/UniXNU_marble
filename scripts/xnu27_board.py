@@ -95,6 +95,7 @@ def main():
     records = configure()
     stats = {'compiled': {}, 'deferred': {}, 'failed': {}}
     names = set()
+    groups = {'boot': [], 'gpu': [], 'storage': []}
     for group, source in units():
         if source.stem in names or not source.is_file():
             raise ValueError(source)
@@ -115,6 +116,8 @@ def main():
             continue
         check_object(obj.read_bytes(), source.name)
         stats['compiled'][source.name] = dict(object=digest(obj), recipe=digest(record))
+        if group in groups and source.stem != 'MarbleSystemOS':
+            groups[group].append(obj)
         if group == 'platform':
             lib = INPUTS / 'kernel' / ('libArmCpu.a' if source.stem == 'ArmCpu27' else 'libArmDTPlatform.a')
             lib.parent.mkdir(exist_ok=True)
@@ -126,6 +129,18 @@ def main():
     if (stats['failed'] or not set(stats['deferred']) <= permitted or
             set(stats['compiled']) | set(stats['deferred']) != expected):
         raise SystemExit('Board compilation failed')
+    if (REPORTS / 'posters.json').is_file():
+        from xnu27_sdk import verify_members
+        if stats['deferred']:
+            raise ValueError('Poster build did not compile all sources')
+        archives = {}
+        # Keep these separate from the installed device libraries until link validation.
+        for group, members in groups.items():
+            lib = INPUTS / 'kernel' / 'board-objects' / ('libMarble' + group.title() + '.a')
+            lib.parent.mkdir(exist_ok=True)
+            run('xcrun', 'libtool', '-static', '-o', lib, *members)
+            archives[lib.name] = dict(members=verify_members(lib, members), sha256=digest(lib))
+        save(REPORTS / 'board-archives.json', archives)
 
 
 if __name__ == '__main__':
