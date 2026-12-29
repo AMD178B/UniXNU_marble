@@ -133,6 +133,47 @@ def prepare():
     run('bash', script, cwd=TREE, env=environment())
 
 
+def verify_members(archive, inputs):
+    """Compare ar payloads by content, accounting for BSD extended names and padding."""
+    from collections import Counter
+    import hashlib
+    remaining = Counter((p.stat().st_size, digest(p)) for p in inputs)
+    count = 0
+    with archive.open('rb') as stream:
+        if stream.read(8) != b'!<arch>\n':
+            raise ValueError('Expected a thin Mach-O archive')
+        while header := stream.read(60):
+            if len(header) != 60 or header[58:] != b'\x60\n':
+                raise ValueError('Bad ar member header')
+            size = int(header[48:58])
+            name = header[:16].rstrip()
+            data = stream.read(size)
+            if len(data) != size:
+                raise ValueError('Short ar member')
+            if size & 1:
+                stream.read(1)
+            if name.startswith(b'#1/'):
+                n = int(name[3:])
+                name, data = data[:n].rstrip(b'\0'), data[n:]
+            if name in (b'__.SYMDEF', b'__.SYMDEF SORTED', b'__.SYMDEF_64', b'__.SYMDEF_64 SORTED', b'/', b'//'):
+                continue
+            for pad in range(8):
+                if pad and data[-pad:] not in (b'\n' * pad, b'\0' * pad):
+                    continue
+                body = data[:len(data)-pad]
+                key = (len(body), hashlib.sha256(body).hexdigest())
+                if remaining[key]:
+                    remaining[key] -= 1
+                    count += 1
+                    break
+            else:
+                raise ValueError(f'Unexpected archive payload {name!r} size={len(data)}')
+    if count != len(inputs):
+        missing = [p.name for p in inputs if remaining[p.stat().st_size, digest(p)]]
+        raise ValueError(f'Missing {len(inputs)-count} objects: {missing[:16]}')
+    return count
+
+
 def compile_release(lto=False):
     env = environment()
     version = OS['ios_version']
@@ -186,18 +227,15 @@ def compile_release(lto=False):
         bitcode, native = [[BASE / n for n in p.read_text().splitlines() if n] for p in (paths[1], paths[6])]
         if not bitcode or not native or set(bitcode) & set(native):
             raise ValueError('Invalid LTO partition')
-        from collections import Counter
-        names = sp.check_output(['xcrun', 'ar', 't', paths[3]], text=True).splitlines()
-        if Counter(names) != Counter(p.name for p in objects + native):
-            raise ValueError('Archive members differ from PRE_LTO output')
+        count = verify_members(paths[3], objects + native)
         core = SDK.parent / 'kernel/core.a'
         core.parent.mkdir(exist_ok=True)
         if core.exists():
             raise FileExistsError(core)
         shutil.copyfile(paths[3], core)
         save(REPORTS / 'lto.json', dict(bitcode=len(bitcode), native=len(native),
-             generated=len(objects), members=len(names), core_sha256=digest(core)))
-        print('LTO inputs:', len(bitcode), 'archive members:', len(names))
+             generated=len(objects), members=count, core_sha256=digest(core)))
+        print('LTO inputs:', len(bitcode), 'archive members:', count)
     save(REPORTS / 'release.json', dict(xnu=OS['xnu_revision'], config=BASE.name, lto=lto,
          records=len(cmds), files={p.relative_to(SDK).as_posix(): digest(p) for p in paths}))
     print('RELEASE commands:', len(cmds))

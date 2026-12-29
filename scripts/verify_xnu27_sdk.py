@@ -60,9 +60,21 @@ def verify(sdk, sdk_hash, reports, report_hash):
               release['xnu'] == 'ac9718fb1af618d5ce8678d0dc6e8a58f252216f', 'Unexpected XNU')
         base = 'tree/build/xnu/ios-release-obj/' + release['config'] + '/'
         mach = 'mach.release.bcm2837'
-        required = {base + n for n in ('.LDFLAGS', 'link.filelist', 'compile_commands.json')}
+        lto = release['lto']
+        check(type(lto) is bool, 'Missing LTO mode')
+        lists = ('ltolink.filelist', 'nonltolink.filelist', 'nonlto.o.json') if lto else ('link.filelist',)
+        required = {base + n for n in ('.LDFLAGS', 'compile_commands.json', *lists)}
         required.update(base + mach + '.link/' + mach + ext for ext in ('.a', '.linkarguments', '.linkarchives'))
-        check(release['lto'] is False and required <= release['files'].keys(), 'Missing RELEASE inputs')
+        check(required <= release['files'].keys(), 'Missing RELEASE inputs')
+        if lto:
+            info = report('lto')
+            check(min(info['bitcode'], info['native'], info['generated']) > 0, 'Empty LTO stage')
+            check(info['members'] == info['native'] + info['generated'], 'Incorrect archive count')
+            core = release['files'][base + mach + '.link/' + mach + '.a']
+            check(sums['kernel/core.a'] == info['core_sha256'] == core, 'Wrong core archive')
+            outputs = [n for n in sums if n == 'sdk/' + base + 'justlto.o' or
+                       (n.startswith('sdk/' + base + 'justlto.o/') and n.endswith('.o'))]
+            check(len(outputs) == info['generated'], 'Missing native LTO output')
         records = [n for n in sums if re.fullmatch(re.escape('sdk/' + base) + r'[^/]+/RELEASE/[^/]+\.(?:cpo|o)\.json', n)]
         check(len(records) == release['records'] > 0, 'Incorrect RELEASE record count')
         check(all(n.removesuffix('.json') in sums for n in records), 'Missing RELEASE object')
@@ -106,7 +118,7 @@ def verify(sdk, sdk_hash, reports, report_hash):
         check(len(recipes) == len(board['compiled']) + len(board['deferred']), 'Record count mismatch')
         for name in ('libArmDTPlatform.a', 'libArmCpu.a'):
             check('kernel/' + name in sums, 'Missing ' + name)
-    return dict(encrypted_sha256=encrypted, readback_entries=len(sums), release_records=release['records'],
+    return dict(lto=lto, encrypted_sha256=encrypted, readback_entries=len(sums), release_records=release['records'],
                 board_records=len(recipes), compiled=len(board['compiled']), deferred=board['deferred'])
 
 
