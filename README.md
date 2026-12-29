@@ -38,21 +38,24 @@ mkdir -p "$MARBLE_OUTPUT"/{logs,tmp,reports}
 python scripts/check_os27_references.py --fetch --stage
 python scripts/check_os27_series.py "$MARBLE_WORKSPACE/references/xnu"
 python scripts/xnu27_sdk.py prepare
-python scripts/xnu27_sdk.py compile
+python scripts/xnu27_sdk.py lto
+python scripts/xnu27_deps.py
+brew install blacktop/tap/ipsw
+python scripts/check_marble_seed.py --posters
 python scripts/xnu27_board.py
 ```
 
-The board inherits the architecture, SoC and OS series, followed by seven device changes.
-`patches/xnu/series.11417` records the old list for comparison only. The SDK uses production
-RELEASE objects with LTO off and stops before the final link. It records the core archive,
-link arguments, and per-source commands. The compiled and deferred lists in `board.json` distinguish
-verified objects from commands that still need runtime inputs. Keep the RELEASE archive separate
-from the board's LTO `core.a`, the fileset reference, and the bootable image.
-
-[Run 52125770401, attempt 2](https://github.com/AMD178B/UniXNU_marble/actions/runs/52125770401/attempts/2)
-recorded 999 RELEASE commands and 46 board commands. It compiled 45 board objects.
-`MarbleExecutableDirectory27.c` requires a generated `MarblePosterProviders.inc` from the system
-volume and `runtime.gpuaddon`. The standalone workflow leaves that command pending.
+For the earlier non-LTO run, replace `lto` with `compile` and omit the dependency and poster steps.
+[52125770401/2](https://github.com/AMD178B/UniXNU_marble/actions/runs/52125770401/attempts/2)
+compiled 45 of 46 units. [52521970976/2](https://github.com/AMD178B/UniXNU_marble/actions/runs/52521970976/attempts/2)
+recorded 999 RELEASE commands, combined 962 bitcode and 41 native inputs into a 42-member core
+and compiled all 46 board units. The poster table uses verified system metadata and staged apps.
+[52539734554/5](https://github.com/AMD178B/UniXNU_marble/actions/runs/52539734554/attempts/5)
+also built pthread and both provider variants against seven verified arm64 external KPI targets.
+Only the namespaced variant is intended for integration. Runtime registration and self-tests
+are still unverified. Keep the three board object archives
+separate from complete driver libraries. Neither the SDK nor the disposable Data test volume
+provides an installed Data identity, a runtime GPU add-on or a linked fileset.
 
 The packaging step requires the repository secret `ARTIFACT_PASSPHRASE`. It streams the archive
 through OpenSSL, reads the ciphertext back and checks each file before upload. To verify downloads
@@ -70,8 +73,8 @@ python3 -B scripts/verify_xnu27_sdk.py "$SDK_ZIP" "$SDK_SHA256" "$REPORT_ZIP" "$
 WSL2 可复核补丁和下载结果。请下载同一次尝试的 SDK 与报告两个 ZIP，并从 GitHub 分别取得 SHA-256。
 在本地执行上面的校验命令即可检查密文和编译清单，无需向脚本传递仓库密钥。
 `board.json` 中的 `deferred` 表示已生成命令但仍缺编译所需的输入。
-`MarbleExecutableDirectory27.c` 需要 `build_device.poster_provider_table()` 根据真实系统卷和
-`runtime.gpuaddon` 生成的 `MarblePosterProviders.inc`。最终内核、外部库和系统镜像需单独验收。
+LTO 基线已编译 46 个板级单元。海报表由系统卷元数据和暂存应用生成。
+pthread 和两个提供库版本已编译，注册与运行时自检尚未验证。板级对象归档、测试 Data 卷均不能作为设备安装记录或可启动镜像。
 
 ### Build the public components
 

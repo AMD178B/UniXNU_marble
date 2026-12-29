@@ -98,6 +98,25 @@ def verify(sdk, sdk_hash, reports, report_hash):
         check([(p['path'], p['sha256']) for p in device] == list(applied.items()), 'Patch digest mismatch')
         check(not board['failed'] and bool(board['compiled']), 'Board compilation errors')
         check(set(board['deferred']) <= {'MarbleExecutableDirectory27.c'}, 'Unexpected deferred source')
+        if 'reports/board-archives.json' in z.namelist() or any(n.startswith('kernel/board-objects/') for n in sums):
+            archives = report('board-archives')
+            expected = {'libMarbleBoot.a': 6, 'libMarbleGpu.a': 34, 'libMarbleStorage.a': 3}
+            check(not board['deferred'] and set(archives) == set(expected), 'Incomplete board archives')
+            for name, count in expected.items():
+                entry = archives[name]
+                check(entry['members'] == count and sums['kernel/board-objects/' + name] == entry['sha256'], name)
+        products = {'pthread': 'libpthread-kernel/libpthread_kernel.a',
+                    'crypto': 'corecrypto-2023/libcorecrypto_kernel_noasm.a',
+                    'namespace': 'corecrypto-2023/libcorecrypto_kernel_noasm-namespaced.a'}
+        prefix = 'sdk/tree/build/'
+        if 'reports/dependencies.json' in z.namelist() or any(prefix + f in sums for f in products.values()):
+            deps = report('dependencies')
+            check(set(deps) == set(products), 'Incomplete kernel dependencies')
+            for name, path in products.items():
+                check(deps[name]['exit'] == 0 and deps[name]['sha256'] == sums[prefix + path], name)
+            names = ('kalloc_type_impl', 'kfree_type_impl', 'mach_vm_allocate', 'mach_vm_deallocate',
+                     'mach_vm_map', 'vm_fault', 'IOMallocData')
+            check(report('external-kpi') == {'_' + n: '_' + n + '_external' for n in names}, 'KPI mismatch')
         recipes = {n for n in sums if n.startswith('sdk/marble-') and n.endswith('.command.json')}
         groups = {'boot': ('MarbleCpu', 'MarbleDisplay', 'MarbleMetal', 'MarbleExecutableDirectory27',
                            'MarbleCpuSleep', 'MarbleRtc', 'MarbleSystemOS'),
