@@ -5,10 +5,32 @@ import shutil
 import sys
 import subprocess as sp
 from target import DEVICE, INPUTS, digest, save
-from xnu27_sdk import TREE, SHARED, REPORTS, checked, environment, pins, run
+from xnu27_sdk import TREE, SRC, SHARED, REPORTS, checked, environment, pins, run
 
 CORE = INPUTS / 'kernel/core.a'
 CRYPT = '11fba65b12d8830630e248dfa8344caf8b065f26'
+
+
+def external_flags():
+    # External Kernel.framework clients use the arm64 KPI aliases, while the
+    # in-tree bootstrap uses the XNU-private ABI directly.
+    wanted = {'_kalloc_type_impl', '_kfree_type_impl', '_mach_vm_allocate',
+              '_mach_vm_deallocate', '_mach_vm_map', '_vm_fault', '_IOMallocData'}
+    aliases = {}
+    for name in ('Private', 'Private.arm64', 'IOKit'):
+        for line in (SRC / 'config' / (name + '.exports')).read_text().splitlines():
+            key, sep, value = line.partition(':')
+            if sep and key.strip() in wanted:
+                key, value = key.strip(), value.strip()
+                if value != key + '_external' or key in aliases:
+                    raise ValueError(line)
+                aliases[key] = value
+    exports = set(sp.check_output(['xcrun', 'nm', '-gjU', CORE], text=True).splitlines())
+    missing = sorted(set(aliases.values()) - exports)
+    if aliases.keys() != wanted or missing:
+        raise ValueError(('Incomplete arm64 KPI', sorted(wanted - aliases.keys()), missing))
+    save(REPORTS / 'external-kpi.json', aliases)
+    return {k: '-D' + k[1:] + '=' + v[1:] for k, v in sorted(aliases.items())}
 
 
 def main():
@@ -35,6 +57,12 @@ def main():
             elif value.startswith(('-flto', '-fsplit-lto-unit')) or value in ('-MD', '-MMD', '-MP'):
                 pass
             elif value == '-o':""")
+    flags = external_flags()
+    io = flags.pop('_IOMallocData')
+    text = checked(text, "'-DMACH_ASSERT=1', '-DDEBUG=1',", "'-DMACH_ASSERT=0', '-DDEBUG=0',")
+    text = checked(text, '    if namespace:', '        command.extend(' + repr(list(flags.values())) + ')\n    if namespace:')
+    crypto = scripts / 'build-corecrypto-14.py'
+    crypto.write_text(checked(crypto.read_text(), "'-DBUILDKERNEL=1',", "'-DBUILDKERNEL=1', " + repr(io) + ","))
     pthread.write_text(text.replace('ARM64/iOS 17 audit', 'RELEASE ABI audit'))
     status = {}
     for name, args, product in [
@@ -51,6 +79,10 @@ def main():
             archive = TREE / 'build' / product
             run('xcrun', 'lipo', '-info', archive)
             status[name]['sha256'] = digest(archive)
+            if name == 'namespace':
+                survey = json.loads((archive.parent / 'link-survey-namespaced.json').read_text())
+                if survey['missing_kernel_names'] or survey['duplicate_kernel_names']:
+                    raise ValueError('Unresolved namespaced provider imports or collisions')
         save(REPORTS / 'dependencies.json', status)
     if len(status) != 3 or any(s['exit'] for s in status.values()):
         raise SystemExit('Dependency build failed')
