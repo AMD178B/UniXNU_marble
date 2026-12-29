@@ -29,7 +29,7 @@ def checked(text, old, new):
     return text.replace(old, new)
 
 
-def release_rule(text):
+def release_rule(text, lto=False):
     """Keep production C/C++ flags and .filelist. Stop before resolving external archives."""
     target = '$(TARGET)/$(KERNEL_FILE_NAME)'
     link = target + '.link/$(KERNEL_FILE_NAME).a'
@@ -48,6 +48,18 @@ def release_rule(text):
                      'echo "$(LDFLAGS_KERNEL) $(LD_KERNEL_LIBS) $(EXTRA_KC_LINKARGS)"'):
         command, = [line for line in rule if fragment in line]
         make.append(command)
+    if lto:
+        # Reuse the pinned XNU bitcode partition and relocatable link, stopping
+        # before the final kernel link which requires all external libraries.
+        partition = text[text.index('\t$(_v)$(RM) ltolink.filelist', text.index(full)):]
+        ld, = [s for s in partition.splitlines() if '-r nonlto.o -filelist ltolink.filelist' in s]
+        prefix = partition[:partition.index('\t@$(LOG_LD)')].rstrip()
+        if not ld.strip().endswith('&& ' + chr(92)):
+            raise ValueError('Unexpected PRE_LTO link command')
+        first = rule.index('ifeq ($(PRE_LTO),1)') + 1
+        last = rule.index('else', first)
+        make = make[:2] + [prefix, '\t$(_v)test -s ltolink.filelist',
+                           '\t$(_v)' + ld.strip()[:-4].rstrip(), *rule[first:last], *make[-2:]]
     return text[:start] + '\n'.join(make) + text[end:]
 
 
@@ -121,7 +133,7 @@ def prepare():
     run('bash', script, cwd=TREE, env=environment())
 
 
-def compile_release():
+def compile_release(lto=False):
     env = environment()
     version = OS['ios_version']
     flags = ('-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers '
@@ -135,7 +147,8 @@ def compile_release():
             f'DEPLOYMENT_TARGET_FLAGS=-miphoneos-version-min={version} -DXNU_TARGET_OS_IOS',
             f'DEPLOYMENT_LINKER_FLAGS=-Wl,-ios_version_min,{version}',
             'RC_DARWIN_KERNEL_VERSION=' + OS['darwin'], 'RC_ProjectSourceVersion=' + OS['xnu_version'],
-            'BUILD_LTO=0', 'BUILD_STATIC_LINK=1', 'BUILD_DSYM=0', 'XNU_KERNEL_CHAINED_FIXUPS=1',
+            'BUILD_LTO=' + str(int(lto)),
+            f'LDFLAGS_KERNEL_LTO=-miphoneos-version-min={version} -Wl,-mllvm,-inline-threshold=100', 'BUILD_STATIC_LINK=1', 'BUILD_DSYM=0', 'XNU_KERNEL_CHAINED_FIXUPS=1',
             'BOUND_CHECKS=0', 'BUILD_WERROR=0', 'MAKEJOBS=-j3', 'CFLAGS_EXTRA=' + flags,
             'copyio.o_CFLAGS_ADD=-march=armv8.1-a', 'pcb.o_CFLAGS_ADD=-march=armv8.1-a',
             'OBJROOT=' + str(OBJ), 'SYMROOT=' + str(OBJ.with_name('ios-release-sym')),
@@ -143,26 +156,54 @@ def compile_release():
     save(REPORTS / 'release-command.json', args)
     rules = SRC / 'makedefs/MakeInc.kernel'
     original = rules.read_text()
-    rules.write_text(release_rule(original))
+    rules.write_text(release_rule(original, lto))
     try:
         run(*args, cwd=TREE, env=env)
     finally:
         rules.write_text(original)
     paths = [BASE / '.LDFLAGS', BASE / 'link.filelist', BASE / 'compile_commands.json',
              LINK / (MACH + '.a'), LINK / (MACH + '.linkarguments'), LINK / (MACH + '.linkarchives')]
+    if lto:
+        paths[1] = BASE / 'ltolink.filelist'
+        paths.extend([BASE / 'nonltolink.filelist', BASE / 'nonlto.o.json'])
     for path in paths:
         if not path.stat().st_size:
             raise ValueError('Empty SDK file: ' + str(path))
     cmds = list(BASE.glob('*/RELEASE/*.o.json')) + list(BASE.glob('*/RELEASE/*.cpo.json'))
-    if not cmds or not all((BASE / name).is_file() for name in (BASE / 'link.filelist').read_text().splitlines()):
+    if not cmds or not all((BASE / name).is_file() for name in paths[1].read_text().splitlines()):
         raise ValueError('Missing RELEASE compilation records or objects')
     run('xcrun', 'lipo', '-info', paths[3])
-    save(REPORTS / 'release.json', dict(xnu=OS['xnu_revision'], config=BASE.name, lto=False,
+    if lto:
+        import sys
+        sys.path.insert(0, str(SHARED))
+        from kernel_target import check_object
+        generated = BASE / 'justlto.o'
+        objects = sorted(generated.glob('*.o')) if generated.is_dir() else [generated]
+        if not objects:
+            raise ValueError('No LTO output')
+        for obj in objects:
+            check_object(obj.read_bytes(), obj.name)
+        bitcode, native = [[BASE / n for n in p.read_text().splitlines() if n] for p in (paths[1], paths[6])]
+        if not bitcode or not native or set(bitcode) & set(native):
+            raise ValueError('Invalid LTO partition')
+        from collections import Counter
+        names = sp.check_output(['xcrun', 'ar', 't', paths[3]], text=True).splitlines()
+        if Counter(names) != Counter(p.name for p in objects + native):
+            raise ValueError('Archive members differ from PRE_LTO output')
+        core = SDK.parent / 'kernel/core.a'
+        core.parent.mkdir(exist_ok=True)
+        if core.exists():
+            raise FileExistsError(core)
+        shutil.copyfile(paths[3], core)
+        save(REPORTS / 'lto.json', dict(bitcode=len(bitcode), native=len(native),
+             generated=len(objects), members=len(names), core_sha256=digest(core)))
+        print('LTO inputs:', len(bitcode), 'archive members:', len(names))
+    save(REPORTS / 'release.json', dict(xnu=OS['xnu_revision'], config=BASE.name, lto=lto,
          records=len(cmds), files={p.relative_to(SDK).as_posix(): digest(p) for p in paths}))
     print('RELEASE commands:', len(cmds))
 
 
 if __name__ == '__main__':
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument('stage', choices=('prepare', 'compile'))
-    {'prepare': prepare, 'compile': compile_release}[cli.parse_args().stage]()
+    cli.add_argument('stage', choices=('prepare', 'compile', 'lto'))
+    {'prepare': prepare, 'compile': compile_release, 'lto': lambda: compile_release(True)}[cli.parse_args().stage]()

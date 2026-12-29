@@ -42,7 +42,9 @@ def configure():
     for suffix, rel in [('.cpp', 'iokit/RELEASE/IOPlatformExpert.cpo'), ('.c', 'osfmk/RELEASE/startup.o'),
                         ('bsd', 'bsd/RELEASE/kern_exec.o')]:
         path = BASE / (rel + '.json')
-        check_object((BASE / rel).read_bytes(), rel)
+        data = (BASE / rel).read_bytes()
+        if data[:4] != bytes.fromhex('dec0170b'):
+            check_object(data, rel)
         record = json.loads(path.read_text().strip().rstrip(','))
         if Path(record['directory']).resolve() != path.parent.resolve():
             raise ValueError('Unexpected working directory: ' + record['directory'])
@@ -72,6 +74,9 @@ def command(template, source, obj):
             flags.append(str(source))
         elif flag in ('-o', '-MF', '-MT', '-MQ', '-MJ'):
             next(it)
+        elif flag.startswith(('-flto', '-fsplit-lto-unit')):
+            # Board archives contain native objects, even with a bitcode template.
+            continue
         elif flag not in ('-MD', '-MP', '-MMD') and not flag.startswith('-Werror'):
             flags.append(flag)
     flags.extend(['-mgeneral-regs-only', '-DMARBLE_IOS27=1', '-o', str(obj)])
