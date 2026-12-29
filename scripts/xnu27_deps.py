@@ -30,7 +30,7 @@ def external_flags():
     if aliases.keys() != wanted or missing:
         raise ValueError(('Incomplete arm64 KPI', sorted(wanted - aliases.keys()), missing))
     save(REPORTS / 'external-kpi.json', aliases)
-    return {k: '-D' + k[1:] + '=' + v[1:] for k, v in sorted(aliases.items())}
+    return aliases
 
 
 def main():
@@ -57,12 +57,21 @@ def main():
             elif value.startswith(('-flto', '-fsplit-lto-unit')) or value in ('-MD', '-MMD', '-MP'):
                 pass
             elif value == '-o':""")
-    flags = external_flags()
-    io = flags.pop('_IOMallocData')
+    # Keep C declarations (including MIG macros) intact. Rename only the
+    # assembler symbols used by the external clients, never XNU's bootstrap.
+    aliases = external_flags()
+    header = scripts / 'arm64-kpi.h'
+    header.write_text(''.join(f'#pragma redefine_extname {k[1:]} {v[1:]}\n'
+                              for k, v in sorted(aliases.items())))
     text = checked(text, "'-DMACH_ASSERT=1', '-DDEBUG=1',", "'-DMACH_ASSERT=0', '-DDEBUG=0',")
-    text = checked(text, '    if namespace:', '        command.extend(' + repr(list(flags.values())) + ')\n    if namespace:')
+    text = checked(text, '    if namespace:', "        command.extend(['-include', " + repr(str(header)) +
+                   "])\n    if namespace:")
+    text = checked(text, 'raise SystemExit(result.stdout[-4500:])',
+                   "print('\\n'.join(line for line in result.stdout.splitlines() if 'error:' in line)[:6000])\n"
+                   "        raise SystemExit(result.stdout[-4500:])")
     crypto = scripts / 'build-corecrypto-14.py'
-    crypto.write_text(checked(crypto.read_text(), "'-DBUILDKERNEL=1',", "'-DBUILDKERNEL=1', " + repr(io) + ","))
+    crypto.write_text(checked(crypto.read_text(), "'-DBUILDKERNEL=1',",
+                              "'-DBUILDKERNEL=1', '-include', " + repr(str(header)) + ","))
     pthread.write_text(text.replace('ARM64/iOS 17 audit', 'RELEASE ABI audit'))
     status = {}
     for name, args, product in [
