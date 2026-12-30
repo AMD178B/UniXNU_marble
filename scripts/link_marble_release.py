@@ -130,6 +130,17 @@ def drivers():
     from marble_panel_commands import generate
     generate(work)
     stage_rpc(work)
+    from marble_board_sources import prepare_board_sources
+    generated = {p.name: p for p in prepare_board_sources(work)}
+    vendor = INPUTS / 'sdk/sensor-work/registry/vendor.bin'
+    if vendor.exists():
+        if digest(vendor) != '3215bde97f35160ec03e262447a924461eb81fbb369cf0f953f7cd1953d43a1b':
+            raise ValueError('Sensor registry mismatch')
+        data = vendor.read_bytes()
+        lines = [f'static const uint8_t vendorBytes[{len(data)}] = {{']
+        for i in range(0, len(data), 16):
+            lines.append('    ' + ','.join(f'0x{b:02x}' for b in data[i:i+16]) + ',')
+        (work / 'MarbleVendorData.inc').write_text('\n'.join(lines + ['};', '']))
     bpath = BASE / 'bsd/RELEASE/kern_exec.o.json'
     btemplate = json.loads(bpath.read_text().strip().rstrip(',')), digest(bpath)
     cache = INPUTS / 'sdk/kernelcache.decompressed'
@@ -144,9 +155,10 @@ def drivers():
                    'MarbleCharging.cpp', 'RuntimeUsb.cpp', 'MarblePanel.cpp', 'MarbleBattery.cpp',
                    'MarbleAdsp.cpp', 'MarbleSsc.c', 'MarbleQrtr.c', 'MarbleBattmgr.c',
                    'MarbleAppsSmmu.c', 'MarbleHaptics.cpp', 'MarbleHapticsRuntime.cpp',
-                   'MarbleWifiRuntime.cpp', 'MarbleWifiFirmware.c', 'GeniI2c.c',
+                   'MarbleWifi.cpp', 'MarbleBatteryProbe.cpp', 'MarbleWifiRuntime.cpp', 'MarbleWifiFirmware.c', 'GeniI2c.c',
                    'QcomGlink.c', 'QcomMdt.c', 'QcomQmp.c', 'QcomQrtr.c', 'QcomRpmh.c',
                    'QcomSmem.c', 'QcomSmp2p.c')] + [DRIVERS / 'GopFramebuffer/NativeLegacyDisplay.cpp']:
+        source = generated.get(source.name, source)
         obj = work / (source.stem + '.o')
         record = command(ctemplate if source.suffix == '.c' else template, source, obj)
         record['arguments'].extend(['-I' + str(DRIVERS / 'Ath12kWifi/include'), '-I' + str(work)])
@@ -160,7 +172,7 @@ def drivers():
         r = sp.run(record['arguments'], cwd=record['directory'], text=True, stdout=sp.PIPE, stderr=sp.STDOUT)
         if r.returncode:
             failures.append(source.name)
-            print(source.name, *[l for l in r.stdout.splitlines() if 'error:' in l][:10], sep='\n')
+            print(source.name, *[l for l in r.stdout.splitlines() if 'error:' in l and 'vendorBytes' not in l][:10], sep='\n')
         else:
             objects.append(obj)
     from audio_abi import RECORDS, emit_bindings
