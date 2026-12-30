@@ -47,6 +47,13 @@ jobs:
           test "$(xcodebuild -version | awk '/Build version/ {print $3}')" = 27B52
           export PATH="$(brew --prefix openssl@3)/bin:$PATH"
           python scripts/link_marble_release.py restore
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: breezeczz/unixnu-xigua
+          ref: cba129f3219ab6786309a7ac3ab7e198966a869e
+          path: work/upstream/unixnu-xigua
+          sparse-checkout: board/package/ios27-usb
+          persist-credentials: false
       - name: Verify pinned comparison kernel
         run: python scripts/check_os27_ipsw.py kernel --stage
       - name: Link RELEASE with driver and provider archives

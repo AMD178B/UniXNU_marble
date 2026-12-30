@@ -104,6 +104,21 @@ def verify_profiles(cache):
     return records
 
 
+def stage_rpc(work):
+    from target import DEVICE, WORKSPACE
+    meta = json.loads((DEVICE / 'package/xigua/UPSTREAM.json').read_text())
+    source = WORKSPACE / 'work/upstream/unixnu-xigua'
+    dest = work / 'xigua'
+    dest.mkdir()
+    for item in ('Queue', 'Wire', 'Channel'):
+        name = 'XiguaFastrpc' + item + '.h'
+        row = meta['files'][name]
+        src = source / row['path']
+        if digest(src) != row['sha256']:
+            raise ValueError(name)
+        (dest / name).write_bytes(src.read_bytes())
+
+
 def drivers():
     from xnu27_board import command, PKG, DRIVERS
     path = BASE / 'iokit/RELEASE/IOPlatformExpert.cpo.json'
@@ -114,6 +129,9 @@ def drivers():
     work.mkdir(parents=True)
     from marble_panel_commands import generate
     generate(work)
+    stage_rpc(work)
+    bpath = BASE / 'bsd/RELEASE/kern_exec.o.json'
+    btemplate = json.loads(bpath.read_text().strip().rstrip(',')), digest(bpath)
     cache = INPUTS / 'sdk/kernelcache.decompressed'
     counts = verify_profiles(cache)
     save(REPORTS / 'abi-verified.json', dict(cache=digest(cache), slots=counts))
@@ -134,6 +152,9 @@ def drivers():
         record['arguments'].extend(['-I' + str(DRIVERS / 'Ath12kWifi/include'), '-I' + str(work)])
         if source.stem in ('MarbleBacklight', 'MarbleQrtr', 'MarbleAdsp', 'MarbleSsc'):
             record['arguments'].append('-DMARBLE_ALS_BRIDGE=1')
+        if source.name == 'MarbleWifiFirmware.c':
+            record = command(btemplate, source, obj)
+            record['arguments'].extend(['-idirafter', str(INPUTS / 'sdk/xnu/osfmk')])
         if source.stem == 'MarbleBootWatchdog':
             record['arguments'].append('-Dmarble_original_watchdog_start=marble_original_watchdog_initialize')
         r = sp.run(record['arguments'], cwd=record['directory'], text=True, stdout=sp.PIPE, stderr=sp.STDOUT)
