@@ -47,11 +47,12 @@ jobs:
           test "$(xcodebuild -version | awk '/Build version/ {print $3}')" = 27B52
           export PATH="$(brew --prefix openssl@3)/bin:$PATH"
           python scripts/link_marble_release.py restore
+      - name: Verify pinned comparison kernel
+        run: python scripts/check_os27_ipsw.py kernel --stage
       - name: Link RELEASE with driver and provider archives
         run: python -u scripts/link_marble_release.py link 2>&1 | tee "$MARBLE_OUTPUT/logs/link.log"
       - name: Verify 24B119 kernelcache and generate strict MH_FILESET
         run: |
-          python scripts/check_os27_ipsw.py kernel --stage
           python -u scripts/link_marble_release.py fileset 2>&1 | tee "$MARBLE_OUTPUT/logs/fileset.log"
       - name: Seal linked kernels
         env:

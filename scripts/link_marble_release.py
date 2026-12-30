@@ -75,6 +75,35 @@ def check(path, kind):
     return dict(sha256=digest(path), entries=entries, kind=kind)
 
 
+def verify_profiles(cache):
+    from target import DEVICE, KERNEL
+    from audio_abi import import_xnuprelink
+    pin = KERNEL['kernel']['prelink']['kernelcache_sha256']
+    if digest(cache) != pin:
+        raise ValueError('Unexpected kernelcache')
+    kit, _ = import_xnuprelink()
+    image = kit.Image(cache.read_bytes())
+    fx = image.fixups()
+    root = DEVICE / 'profiles/abi/kernel'
+    constructors = json.loads((root / 'constructor-bindings.json').read_bytes())
+    if constructors['kernelcache_sha256'] != pin:
+        raise ValueError('Wrong constructor records')
+    records = {}
+    for name, ctor in constructors['classes'].items():
+        d = json.loads((root / (name.lower() + '.json')).read_bytes())
+        raw = bytes.fromhex(ctor['bytes'])
+        if (d['kernelcache_sha256'] != pin or d['class'] != name or
+                d['vtable'] != ctor['vtable'] or d['instance_size'] != ctor['instance_size'] or
+                not raw or image.read(int(ctor['address'], 16), len(raw)) != raw or
+                hashlib.sha256(raw).hexdigest() != ctor['sha256']):
+            raise ValueError(name)
+        for i, (target, div, key, ad) in enumerate(d['slots']):
+            if fx.get(int(d['vtable'], 16) + 16 + i * 8) != (int(target, 16), 1, key, int(div, 16), ad):
+                raise ValueError((name, i))
+        records[name] = len(d['slots'])
+    return records
+
+
 def drivers():
     from xnu27_board import command, PKG, DRIVERS
     path = BASE / 'iokit/RELEASE/IOPlatformExpert.cpo.json'
@@ -83,19 +112,38 @@ def drivers():
     work.mkdir(parents=True)
     from marble_panel_commands import generate
     generate(work)
+    cache = INPUTS / 'sdk/kernelcache.decompressed'
+    counts = verify_profiles(cache)
+    save(REPORTS / 'abi-verified.json', dict(cache=digest(cache), slots=counts))
+    print('Validated original ABI slots:', counts)
     objects = [INPUTS / 'sdk/marble-boot/obj/MarbleSystemOS.o']
     failures = []
     for source in [PKG / name for name in ('MarbleBacklight.cpp', 'MarbleTouch.cpp',
                    'MarbleScanout.cpp', 'NativeResident.cpp', 'MarbleBootWatchdog.cpp',
-                   'MarbleRuntime18.cpp')] + [DRIVERS / 'GopFramebuffer/NativeLegacyDisplay.cpp']:
+                   'MarbleRuntime18.cpp', 'MarbleButtons.cpp', 'MarbleNativePanel.cpp',
+                   'MarbleCharging.cpp', 'RuntimeUsb.cpp', 'MarblePanel.cpp')] + [DRIVERS / 'GopFramebuffer/NativeLegacyDisplay.cpp']:
         obj = work / (source.stem + '.o')
         record = command(template, source, obj)
+        if source.stem == 'MarbleBootWatchdog':
+            record['arguments'].append('-Dmarble_original_watchdog_start=marble_original_watchdog_initialize')
         r = sp.run(record['arguments'], cwd=record['directory'], text=True, stdout=sp.PIPE, stderr=sp.STDOUT)
         if r.returncode:
             failures.append(source.name)
             print(source.name, *[l for l in r.stdout.splitlines() if 'error:' in l][:10], sep='\n')
         else:
             objects.append(obj)
+    from audio_abi import RECORDS, assemble, emit_bindings
+    constructors = json.loads((RECORDS / 'constructor-bindings.json').read_bytes())['classes']
+    symbols = {}
+    for name in ('IOAcceleratorES', 'IOWatchdog'):
+        profile = json.loads((RECORDS / (name.lower() + '.json')).read_bytes())
+        ctor = constructors[name]
+        symbols[ctor['symbol']] = int(ctor['address'], 16)
+        symbols[f'__ZN{len(name)}{name}10gMetaClassE'] = int(profile['metaclass'], 16)
+    for source in emit_bindings(symbols, work, 'original-classes'):
+        obj = source.with_suffix('.o')
+        assemble(source, obj)
+        objects.append(obj)
     save(REPORTS / 'client-objects.json', dict(compiled={p.name: digest(p) for p in objects}, failed=failures))
     return objects, failures
 
@@ -137,7 +185,15 @@ def link():
            *archives, '-o', native]
     save(REPORTS / 'link-command.json', list(map(str, cmd)))
     print('Recorded kernel libraries:', archives, flush=True)
-    sp.run(cmd, cwd=TREE, check=True)
+    result = sp.run(cmd, cwd=TREE, text=True, stdout=sp.PIPE, stderr=sp.STDOUT)
+    print(result.stdout, flush=True)
+    lines = result.stdout.splitlines()
+    refs, initial = [], []
+    for i, line in enumerate(lines[:-1]):
+        if '", referenced from:' in line:
+            (initial if '<initial-undefines>' in lines[i + 1] else refs).append(line.split('"')[1])
+    save(REPORTS / 'missing.json', dict(references=refs, initial=initial, failed_sources=failures))
+    result.check_returncode()
     if failures:
         raise ValueError(failures)
     save(REPORTS / 'native.json', check(native, 2))
