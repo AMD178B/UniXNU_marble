@@ -108,6 +108,8 @@ def drivers():
     from xnu27_board import command, PKG, DRIVERS
     path = BASE / 'iokit/RELEASE/IOPlatformExpert.cpo.json'
     template = json.loads(path.read_text().strip().rstrip(',')), digest(path)
+    cpath = BASE / 'osfmk/RELEASE/startup.o.json'
+    ctemplate = json.loads(cpath.read_text().strip().rstrip(',')), digest(cpath)
     work = ROOT / 'build/kernel'
     work.mkdir(parents=True)
     from marble_panel_commands import generate
@@ -121,9 +123,17 @@ def drivers():
     for source in [PKG / name for name in ('MarbleBacklight.cpp', 'MarbleTouch.cpp',
                    'MarbleScanout.cpp', 'NativeResident.cpp', 'MarbleBootWatchdog.cpp',
                    'MarbleRuntime18.cpp', 'MarbleButtons.cpp', 'MarbleNativePanel.cpp',
-                   'MarbleCharging.cpp', 'RuntimeUsb.cpp', 'MarblePanel.cpp')] + [DRIVERS / 'GopFramebuffer/NativeLegacyDisplay.cpp']:
+                   'MarbleCharging.cpp', 'RuntimeUsb.cpp', 'MarblePanel.cpp', 'MarbleBattery.cpp',
+                   'MarbleAdsp.cpp', 'MarbleSsc.c', 'MarbleQrtr.c', 'MarbleBattmgr.c',
+                   'MarbleAppsSmmu.c', 'MarbleHaptics.cpp', 'MarbleHapticsRuntime.cpp',
+                   'MarbleWifiRuntime.cpp', 'MarbleWifiFirmware.c', 'GeniI2c.c',
+                   'QcomGlink.c', 'QcomMdt.c', 'QcomQmp.c', 'QcomQrtr.c', 'QcomRpmh.c',
+                   'QcomSmem.c', 'QcomSmp2p.c')] + [DRIVERS / 'GopFramebuffer/NativeLegacyDisplay.cpp']:
         obj = work / (source.stem + '.o')
-        record = command(template, source, obj)
+        record = command(ctemplate if source.suffix == '.c' else template, source, obj)
+        record['arguments'].extend(['-I' + str(DRIVERS / 'Ath12kWifi/include'), '-I' + str(work)])
+        if source.stem in ('MarbleBacklight', 'MarbleQrtr', 'MarbleAdsp', 'MarbleSsc'):
+            record['arguments'].append('-DMARBLE_ALS_BRIDGE=1')
         if source.stem == 'MarbleBootWatchdog':
             record['arguments'].append('-Dmarble_original_watchdog_start=marble_original_watchdog_initialize')
         r = sp.run(record['arguments'], cwd=record['directory'], text=True, stdout=sp.PIPE, stderr=sp.STDOUT)
@@ -132,7 +142,7 @@ def drivers():
             print(source.name, *[l for l in r.stdout.splitlines() if 'error:' in l][:10], sep='\n')
         else:
             objects.append(obj)
-    from audio_abi import RECORDS, assemble, emit_bindings
+    from audio_abi import RECORDS, emit_bindings
     constructors = json.loads((RECORDS / 'constructor-bindings.json').read_bytes())['classes']
     symbols = {}
     for name in ('IOAcceleratorES', 'IOWatchdog'):
@@ -142,7 +152,9 @@ def drivers():
         symbols[f'__ZN{len(name)}{name}10gMetaClassE'] = int(profile['metaclass'], 16)
     for source in emit_bindings(symbols, work, 'original-classes'):
         obj = source.with_suffix('.o')
-        assemble(source, obj)
+        from target import IOS_TARGET
+        sp.run(['xcrun', '--sdk', 'iphoneos', 'clang', '-target', IOS_TARGET,
+                '-mkernel', '-c', source, '-o', obj], check=True)
         objects.append(obj)
     save(REPORTS / 'client-objects.json', dict(compiled={p.name: digest(p) for p in objects}, failed=failures))
     return objects, failures
