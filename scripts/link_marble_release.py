@@ -75,6 +75,50 @@ def check(path, kind):
     return dict(sha256=digest(path), entries=entries, kind=kind)
 
 
+def drivers():
+    from xnu27_board import command, PKG, DRIVERS
+    path = BASE / 'iokit/RELEASE/IOPlatformExpert.cpo.json'
+    template = json.loads(path.read_text().strip().rstrip(',')), digest(path)
+    work = ROOT / 'build/kernel'
+    work.mkdir(parents=True)
+    from marble_panel_commands import generate
+    generate(work)
+    objects = [INPUTS / 'sdk/marble-boot/obj/MarbleSystemOS.o']
+    failures = []
+    for source in [PKG / name for name in ('MarbleBacklight.cpp', 'MarbleTouch.cpp',
+                   'MarbleScanout.cpp', 'NativeResident.cpp', 'MarbleBootWatchdog.cpp',
+                   'MarbleRuntime18.cpp')] + [DRIVERS / 'GopFramebuffer/NativeLegacyDisplay.cpp']:
+        obj = work / (source.stem + '.o')
+        record = command(template, source, obj)
+        r = sp.run(record['arguments'], cwd=record['directory'], text=True, stdout=sp.PIPE, stderr=sp.STDOUT)
+        if r.returncode:
+            failures.append(source.name)
+            print(source.name, *[l for l in r.stdout.splitlines() if 'error:' in l][:10], sep='\n')
+        else:
+            objects.append(obj)
+    save(REPORTS / 'client-objects.json', dict(compiled={p.name: digest(p) for p in objects}, failed=failures))
+    return objects, failures
+
+
+def kpi_flags(libs):
+    # Clang's redefine_extname emitted raw assembler names in the archived
+    # clients. Bind only those exact imports to real arm64 XNU exports.
+    def nm(opt, paths):
+        return set(sp.check_output(['xcrun', 'nm', opt, *paths], text=True).splitlines())
+    imports = nm('-uj', libs[-2:])
+    exports = nm('-gjU', libs[:1])
+    flags = []
+    for name in ('IOMallocData', 'kalloc_type_impl', 'kfree_type_impl', 'vm_fault',
+                 'mach_vm_map', 'mach_vm_allocate', 'mach_vm_deallocate'):
+        raw = name + '_external'
+        if raw in imports:
+            if '_' + raw not in exports:
+                raise ValueError(raw)
+            flags.append('-Wl,-alias,_' + raw + ',' + raw)
+    print('Verified external aliases:', len(flags))
+    return flags
+
+
 def link():
     OUT.mkdir()
     flags = shlex.split((BASE / '.LDFLAGS').read_text().strip('\0\n'))[1:]
@@ -88,11 +132,14 @@ def link():
     clang = ['xcrun', '--sdk', 'iphoneos', 'clang']
     sp.run(clang + ['-arch', 'arm64e', '-mkernel', '-xc', '-c', '/dev/null', '-o', OUT / 'abi.o'], check=True)
     native = OUT / 'kernel.unstripped'
-    cmd = [*clang, *flags, OUT / 'abi.o', *['-Wl,-force_load,' + str(p) for p in libs],
+    objects, failures = drivers()
+    cmd = [*clang, *flags, *kpi_flags(libs), *objects, OUT / 'abi.o', *['-Wl,-force_load,' + str(p) for p in libs],
            *archives, '-o', native]
     save(REPORTS / 'link-command.json', list(map(str, cmd)))
     print('Recorded kernel libraries:', archives, flush=True)
     sp.run(cmd, cwd=TREE, check=True)
+    if failures:
+        raise ValueError(failures)
     save(REPORTS / 'native.json', check(native, 2))
     sp.run(['xcrun', 'strip', '-S', native, '-o', OUT / 'kernel.native.macho'], check=True)
 
