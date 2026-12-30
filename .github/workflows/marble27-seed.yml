@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/marble27-seed.yml
       - scripts/check_marble_seed.py
+      - scripts/seal_marble_seed.py
 permissions:
   contents: read
 jobs:
@@ -30,6 +31,19 @@ jobs:
           df -h .
           brew install blacktop/tap/ipsw
           python -u scripts/check_marble_seed.py
+      - name: Validate and seal the offline Data candidate
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          python -u scripts/seal_marble_seed.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sealed-data-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.MARBLE_OUTPUT }}/sealed
+          if-no-files-found: error
+          retention-days: 14
       - name: Detach only our read-only OS mount
         if: always()
         run: |
