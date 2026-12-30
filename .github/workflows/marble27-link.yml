@@ -1,0 +1,75 @@
+name: Marble RELEASE link and fileset
+on:
+  workflow_dispatch:
+  push:
+    branches: [port/os27-marble]
+    paths:
+      - .github/workflows/marble27-link.yml
+      - scripts/link_marble_release.py
+permissions:
+  contents: read
+  actions: read
+env:
+  MARBLE_WORKSPACE: ${{ github.workspace }}
+  MARBLE_OUTPUT: ${{ github.workspace }}/outputs/UniXNU_marble
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+  PYTHONDONTWRITEBYTECODE: '1'
+  UNIXNU_XNU_ARCH: arm64e
+  UNIXNU_IOS_VERSION: '27.2'
+defaults:
+  run:
+    shell: bash
+    working-directory: work/UniXNU-marble
+jobs:
+  link:
+    if: github.repository == 'AMD178B/UniXNU_marble' && github.event.repository.visibility == 'public' && github.ref == 'refs/heads/port/os27-marble'
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          path: work/UniXNU-marble
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          run-id: 52539734554
+          name: xnu27-sdk-52539734554-5
+          github-token: ${{ github.token }}
+          path: ${{ env.MARBLE_OUTPUT }}/source
+      - name: Check Xcode and restore pinned SDK
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
+        run: |
+          mkdir -p "$MARBLE_OUTPUT"/{reports,logs}
+          test "$(xcodebuild -version | awk '/Build version/ {print $3}')" = 27B52
+          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          python scripts/link_marble_release.py restore
+      - name: Link RELEASE with driver and provider archives
+        run: python -u scripts/link_marble_release.py link 2>&1 | tee "$MARBLE_OUTPUT/logs/link.log"
+      - name: Verify 24B119 kernelcache and generate strict MH_FILESET
+        run: |
+          python scripts/check_os27_ipsw.py kernel --stage
+          python -u scripts/link_marble_release.py fileset 2>&1 | tee "$MARBLE_OUTPUT/logs/fileset.log"
+      - name: Seal linked kernels
+        env:
+          ARTIFACT_PASSPHRASE: ${{ secrets.ARTIFACT_PASSPHRASE }}
+        run: |
+          export PATH="$(brew --prefix openssl@3)/bin:$PATH"
+          python scripts/link_marble_release.py seal
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: link-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            outputs/UniXNU_marble/reports
+            outputs/UniXNU_marble/logs
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: sealed-kernel-${{ github.run_id }}-${{ github.run_attempt }}
+          path: outputs/UniXNU_marble/sealed
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,128 @@
+"""Use the signed-off LTO SDK for a strict offline native link and fileset."""
+import hashlib
+import hmac
+import json
+import os
+import shlex
+import struct
+import subprocess as sp
+import sys
+import tarfile
+
+from target import ROOT, INPUTS, digest, save
+from xnu27_sdk import BASE, TREE, MACH, LINK, REPORTS
+
+K = INPUTS / 'kernel'
+OUT = ROOT / 'linked'
+ENC = '256dc19b57e080f415f5ca3c61644896f948787a91c21436f6712d084a0504aa'
+SUM = '172b2f1d49b4847ca7ec4624ebf2dc944356009e184590651d02e8b52c46b333'
+
+
+def mac(path):
+    with path.open('rb') as f:
+        return hashlib.file_digest(f, lambda: hmac.new(os.environ['ARTIFACT_PASSPHRASE'].encode(),
+                                                       digestmod='sha256')).hexdigest()
+
+
+def crypt():
+    if not os.environ.get('ARTIFACT_PASSPHRASE'):
+        raise ValueError('Missing passphrase')
+    return ['openssl', 'enc', '-aes-256-cbc', '-pbkdf2', '-iter', '200000', '-md', 'sha256',
+            '-salt', '-pass', 'env:ARTIFACT_PASSPHRASE']
+
+
+def restore():
+    path = ROOT / 'source/release-sdk.tar.gz.enc'
+    if digest(path) != ENC or not hmac.compare_digest(mac(path), path.with_name('HMAC-SHA256').read_text().split()[0]):
+        raise ValueError('SDK authentication failed')
+    INPUTS.mkdir()
+    with sp.Popen(crypt() + ['-d', '-in', path], stdout=sp.PIPE) as p:
+        with tarfile.open(fileobj=p.stdout, mode='r|gz') as tar:
+            tar.extractall(INPUTS, filter='data')
+        p.stdout.read()
+        if p.wait():
+            raise ValueError('SDK readback failed')
+    sums = INPUTS / 'SDK-SHA256SUMS'
+    if digest(sums) != SUM:
+        raise ValueError('Manifest mismatch')
+    names = set()
+    for line in sums.read_text().splitlines():
+        sha, name = line.split('  ', 1)
+        if name in names or digest(INPUTS / name) != sha:
+            raise ValueError(name)
+        names.add(name)
+    if len(names) != 18313:
+        raise ValueError('Incomplete SDK')
+    print('Verified SDK', len(names))
+
+
+def check(path, kind):
+    with path.open('rb') as f:
+        magic, cpu, subtype, filetype, count, size = struct.unpack('<6I', f.read(24))
+        f.seek(32)
+        buf = f.read(size)
+    if (magic, cpu, subtype & 255, filetype) != (0xfeedfacf, 0x100000c, 2, kind):
+        raise ValueError(('Wrong Mach-O', magic, cpu, subtype, filetype))
+    pos = entries = 0
+    for _ in range(count):
+        cmd, length = struct.unpack_from('<II', buf, pos)
+        if length < 8 or length % 8:
+            raise ValueError('Bad load command')
+        entries += cmd == 0x80000035
+        pos += length
+    if pos != size or len(buf) != size or (kind == 12 and not entries):
+        raise ValueError('Bad command table')
+    return dict(sha256=digest(path), entries=entries, kind=kind)
+
+
+def link():
+    OUT.mkdir()
+    flags = shlex.split((BASE / '.LDFLAGS').read_text().strip('\0\n'))[1:]
+    archives = shlex.split((LINK / (MACH + '.linkarchives')).read_text())
+    libs = [K / name for name in ('core.a', 'libArmCpu.a', 'libArmDTPlatform.a')]
+    libs += sorted((K / 'board-objects').glob('libMarble*.a'))
+    libs += [TREE / 'build/libpthread-kernel/libpthread_kernel.a',
+             TREE / 'build/corecrypto-2023/libcorecrypto_kernel_noasm-namespaced.a']
+    if len(libs) != 8 or not all(f.is_file() for f in libs):
+        raise ValueError('Incomplete archives')
+    clang = ['xcrun', '--sdk', 'iphoneos', 'clang']
+    sp.run(clang + ['-arch', 'arm64e', '-mkernel', '-xc', '-c', '/dev/null', '-o', OUT / 'abi.o'], check=True)
+    native = OUT / 'kernel.unstripped'
+    cmd = [*clang, *flags, OUT / 'abi.o', *['-Wl,-force_load,' + str(p) for p in libs],
+           *archives, '-o', native]
+    save(REPORTS / 'link-command.json', list(map(str, cmd)))
+    print('Recorded kernel libraries:', archives, flush=True)
+    sp.run(cmd, cwd=TREE, check=True)
+    save(REPORTS / 'native.json', check(native, 2))
+    sp.run(['xcrun', 'strip', '-S', native, '-o', OUT / 'kernel.native.macho'], check=True)
+
+
+def fileset():
+    path = OUT / 'kernel.fileset.macho'
+    sp.run([sys.executable, 'scripts/prelink.py', '--native', OUT / 'kernel.native.macho',
+            '--reference', OUT / 'kernel.unstripped', '--work', ROOT / 'prelink', '--out', path], check=True)
+    status = json.loads((ROOT / 'prelink/records/prelink-mapping.json').read_text())['status']
+    if status != 'candidate-complete':
+        raise ValueError(status)
+    save(REPORTS / 'fileset.json', check(path, 12))
+
+
+def seal():
+    folder = ROOT / 'sealed'
+    folder.mkdir()
+    path = folder / 'kernel.tar.enc'
+    products = [OUT / n for n in ('kernel.unstripped', 'kernel.native.macho', 'kernel.fileset.macho')]
+    sums = folder / 'SHA256SUMS'
+    sums.write_text(''.join(f'{digest(p)}  {p.name}\n' for p in products))
+    with sp.Popen(crypt() + ['-out', path], stdin=sp.PIPE) as proc:
+        with proc.stdin as stream, tarfile.open(fileobj=stream, mode='w|') as tar:
+            for p in products + [sums]:
+                tar.add(p, arcname=p.name)
+        if proc.wait():
+            raise ValueError('Encryption failed')
+    (folder / 'HMAC-SHA256').write_text(mac(path) + '  ' + path.name + '\n')
+    save(REPORTS / 'encrypted.json', dict(sha256=digest(path)))
+
+
+if __name__ == '__main__':
+    {'restore': restore, 'link': link, 'fileset': fileset, 'seal': seal}[sys.argv[1]]()
